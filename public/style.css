@@ -253,6 +253,59 @@ dialog::backdrop{background:rgba(36,31,26,.42);backdrop-filter:blur(2px)}
 .toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,16px);background:#241f1a;color:#fff;border-radius:10px;padding:11px 16px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:90;max-width:min(90vw,560px)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
+/* ---------- 五步急症闭环 & 急诊医生 30 秒接手卡 ---------- */
+.er-handoff-trigger{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:6px 14px;border-radius:999px;background:var(--coral);border:1px solid var(--coral-deep);color:#fff;font-size:12.5px;font-weight:700;box-shadow:0 2px 8px rgba(180,35,24,.22)}
+.er-handoff-trigger:hover{background:var(--coral-deep);border-color:var(--coral-deep);color:#fff}
+.five-step-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.five-step-card{display:flex;flex-direction:column;gap:4px;text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 13px;min-height:92px}
+.five-step-card:hover{border-color:var(--teal);box-shadow:var(--shadow-sm)}
+.five-step-card.is-er{border-color:#efc4bd;background:#fffaf9}
+.five-step-card .path-num{font-size:11px;font-weight:700;color:var(--teal)}
+.five-step-card.is-er .path-num{color:var(--coral)}
+.five-step-card b{font-size:13px;line-height:1.35}
+.five-step-card span{font-size:11.5px;color:var(--muted);line-height:1.45}
+.prestage-card{background:linear-gradient(135deg,#fff 0%,#fdf7f5 100%);border:1.5px solid #efc4bd;border-radius:var(--radius);padding:16px 18px;margin-bottom:16px;box-shadow:var(--shadow-sm)}
+.prestage-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}
+.prestage-item{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.prestage-item span{display:block;font-size:11px;color:var(--muted)}
+.prestage-item b{display:block;font-size:13px;margin-top:3px;line-height:1.4;color:var(--ink)}
+.er-handoff-banner{background:var(--coral);color:#fff;border-radius:12px;padding:12px 16px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.er-handoff-banner b{font-size:15px}
+.er-handoff-banner span{font-size:12px;opacity:.92}
+.er-handoff-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.er-handoff-box{background:#fffdf9;border:1px solid var(--line-strong);border-radius:12px;padding:12px 14px}
+.er-handoff-box.full{grid-column:1/-1;background:var(--coral-soft);border-color:#efc4bd}
+.er-handoff-box h4{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+.er-handoff-box.full h4{color:var(--coral-deep)}
+.er-handoff-box p,.er-handoff-box b{font-size:14px;line-height:1.55;color:var(--ink)}
+
+/* ---------- 4 组 8 项 3D 翻转指标卡 & 一图秀 ---------- */
+.flip-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:12px}
+.flip-card{perspective:900px;min-height:194px;cursor:pointer;background:transparent;border:0;padding:0;text-align:left;width:100%}
+.flip-inner{position:relative;width:100%;height:194px;transform-style:preserve-3d;transition:transform .45s cubic-bezier(.22,.8,.28,1)}
+.flip-card.flipped .flip-inner{transform:rotateY(180deg)}
+.flip-face{position:absolute;inset:0;backface-visibility:hidden;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:13px 14px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:var(--shadow-sm)}
+.flip-back{transform:rotateY(180deg);background:#fffdf9}
+.flip-head{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.flip-head b{font-size:12.5px;color:var(--ink)}
+.flip-val{font-size:24px;font-weight:700;letter-spacing:-.4px;line-height:1.2;color:var(--ink)}
+.flip-val small{font-size:11.5px;font-weight:500;color:var(--muted);margin-left:3px}
+.flip-hint{display:flex;justify-content:space-between;font-size:11px;color:var(--soft)}
+.flip-rows{display:flex;flex-direction:column;gap:4px;margin-top:4px;font-size:11.5px}
+.flip-row{display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed var(--line);padding-bottom:2px}
+.one-map-controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;align-items:center}
+.one-map-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line-strong);border-radius:999px;padding:4px 11px;font-size:12px;background:#fff;cursor:pointer}
+.one-map-chip input{width:auto;margin:0}
+.swimlane-legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;color:var(--muted);margin-top:8px}
+.swimlane-dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.chart-svg{width:100%;height:auto;display:block}
+@media(max-width:1100px){
+  .five-step-grid,.prestage-grid,.flip-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:760px){
+  .five-step-grid,.prestage-grid,.flip-grid,.er-handoff-grid{grid-template-columns:minmax(0,1fr)}
+}
+
 /* ---------- 记录行 ---------- */
 .record-row{display:flex;gap:12px;align-items:flex-start;padding:11px 0;border-bottom:1px solid var(--line)}
 .record-row:last-child{border-bottom:0}

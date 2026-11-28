@@ -11,7 +11,7 @@
 </head>
 <body>
 <a class="skip" href="#main">跳到主要内容</a>
-<div class="prototype-bar"><span><b>交互原型 v0.3</b> · 合成示例数据</span><span>预防 → 管理 → 处置 → 后续 · 不诊断、不分级、不给药</span></div>
+<div class="prototype-bar"><span><b>交互原型 v0.3</b> · 合成示例数据</span><span>预防 → 识别 → 提前备院与医生接手 → 就诊处置 → 恢复期监控 · 不诊断、不分级、不给药</span></div>
 <div class="workspace">
   <aside class="sidebar" aria-label="工作台业务导航">
     <div class="brand">
@@ -41,6 +41,7 @@
     <header class="topbar">
       <div class="breadcrumb"><span>工作台</span><i>/</i><b id="breadcrumb">看板</b></div>
       <div class="top-actions">
+        <button class="er-handoff-trigger" type="button" data-action="er-handoff-modal" aria-label="打开急诊医生30秒接手卡">🚑 急诊医生接手卡</button>
         <button class="status-chip" id="rootChip" type="button" data-action="pick-dir" aria-label="资料目录：查看或切换"><i></i><span>资料目录</span><b id="rootChipText">演示</b></button>
         <button class="icon-btn" type="button" data-action="help" aria-label="帮助">?</button>
         <button class="text-btn" id="fontToggle" type="button" aria-pressed="false">大字 Aa</button>

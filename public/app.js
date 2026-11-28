@@ -215,11 +215,97 @@
     var d = demoProfile(state.currentKey)
     var saved = null
     try { saved = JSON.parse(localStorage.getItem('gib.plan.' + state.currentKey) || 'null') } catch (e) { saved = null }
-    return Object.assign({ nextVisit: '', hospital: '', transport: '', contact: '' }, (d && d.carePlan) || {}, saved || {})
+    return Object.assign({
+      nextVisit: '',
+      hospital: '',
+      hospitalCapabilities: [],
+      transport: '',
+      contact: '',
+      primaryTeam: '',
+      bloodType: '',
+      allergy: '',
+      lastAntithromboticTime: '',
+    }, (d && d.carePlan) || {}, saved || {})
   }
   function savePlan(next) {
     try { localStorage.setItem('gib.plan.' + state.currentKey, JSON.stringify(next)) } catch (e) { /* 隐私模式 */ }
     state.planCache = next
+  }
+
+  var CAPABILITY_OPTIONS = ['7×24h 急诊内镜止血', '食管胃底静脉曲张组织胶/套扎', '介入科 TIPS/栓塞备援', '输血科/中心血库']
+
+  function erHandoffData() {
+    var p = currentProfile() || {}
+    var d = demoProfile(state.currentKey) || {}
+    var pl = plan()
+    var lastBleed = latest('bleed')
+    var hb = latestLab(/血红蛋白|(^|\W)Hb($|\W)/i)
+    var plt = latestLab(/血小板|PLT/i)
+    var inr = latestLab(/INR|国际标准化比值/i)
+    var bun = latestLab(/尿素氮|BUN/i)
+    var redline = readLocal('gib.redline.' + state.currentKey, '')
+    var meds = (state.trialProfile && state.trialProfile.antithrombotic && state.trialProfile.antithrombotic.length)
+      ? state.trialProfile.antithrombotic.join(' / ')
+      : (recordsOf('treatment').filter(function (r) { return /抗凝|抗血小板|阿司匹林|氯吡格雷|华法林|NSAIDs|止痛/i.test(r.name || '') }).map(function (r) { return r.name }).slice(0, 2).join('；') || '未登记')
+    var labs = [
+      hb ? ('Hb ' + hb.value + ' ' + (hb.unit || 'g/L') + ' (' + fmtDate(hb.date) + ')') : null,
+      plt ? ('PLT ' + plt.value + ' ' + (plt.unit || '') + ' (' + fmtDate(plt.date) + ')') : null,
+      inr ? ('INR ' + inr.value + ' (' + fmtDate(inr.date) + ')') : null,
+      bun ? ('BUN ' + bun.value + ' ' + (bun.unit || 'mmol/L') + ' (' + fmtDate(bun.date) + ')') : null,
+    ].filter(Boolean).join(' · ') || '暂无近期化验记录'
+    return {
+      profileName: p.name || '当前档案',
+      background: (p.meta || '') + (d.summary ? ' — ' + d.summary : ''),
+      latestBleed: lastBleed
+        ? (fmtDate(lastBleed.date) + (lastBleed.when ? ' ' + lastBleed.when : '') + ' · 表现：' + ((lastBleed.observed || []).join('、') || '未填')
+          + (lastBleed.vitals ? ' · 血压 ' + (lastBleed.vitals.sbp || '—') + ' mmHg / 脉搏 ' + (lastBleed.vitals.hr || '—') + ' 次/分' : ''))
+        : '暂无近期出血记录',
+      meds: meds + (pl.lastAntithromboticTime ? '（最后服药/停药：' + pl.lastAntithromboticTime + '）' : ''),
+      bloodAndAllergy: '血型：' + (pl.bloodType || '未登记') + ' · 过敏史：' + (pl.allergy || '未登记'),
+      redline: redline || '未登记医生原话红线（常规红旗：呕血/咖啡渣样呕吐/黑便/晕厥立即急诊，禁自行进食水或加用止痛药）',
+      hospital: (pl.hospital || '未填定点医院') + ((pl.hospitalCapabilities || []).length ? ' [' + pl.hospitalCapabilities.join(' / ') + ']' : ''),
+      primaryTeam: pl.primaryTeam || '未填主诊团队',
+      labs: labs,
+    }
+  }
+
+  function erHandoffHtml() {
+    var h = erHandoffData()
+    return '<div class="er-handoff-banner"><div><b>🚑 急诊医生 30 秒接手卡（仅展示已记录事实 · 不作诊断）</b><br><span>档案：' + esc(h.profileName) + ' · 定点医院：' + esc(h.hospital) + '</span></div>'
+      + '<a class="btn-ghost" href="tel:120" style="color:var(--coral-deep);font-weight:700">拨打 120</a></div>'
+      + '<div class="er-handoff-grid">'
+      + '<div class="er-handoff-box"><h4>① 原发疾病与手术/出血通路背景</h4><p>' + esc(h.background || '未登记') + '</p></div>'
+      + '<div class="er-handoff-box"><h4>② 最近一次出血时间、表现与生命体征</h4><p>' + esc(h.latestBleed) + '</p></div>'
+      + '<div class="er-handoff-box"><h4>③ 抗栓 / NSAIDs 药物与最后服药时间</h4><p>' + esc(h.meds) + '</p></div>'
+      + '<div class="er-handoff-box"><h4>④ 近期基线化验对照（Hb / PLT / INR / BUN）</h4><p>' + esc(h.labs) + '</p></div>'
+      + '<div class="er-handoff-box full"><h4>⑤ 血型、过敏史与绝对处置红线（医生原话）</h4><p><b>' + esc(h.bloodAndAllergy) + '</b><br>' + esc(h.redline) + '<br><small>主诊团队：' + esc(h.primaryTeam) + '</small></p></div>'
+      + '</div>'
+  }
+
+  function erHandoffPlainText() {
+    var h = erHandoffData()
+    return [
+      '【急诊医生 30 秒接手卡 · 消化道出血（仅患者/家属记录事实，非诊断）】',
+      '档案：' + h.profileName,
+      '① 原发背景：' + h.background,
+      '② 最近出血与体征：' + h.latestBleed,
+      '③ 抗栓/NSAIDs 及最后服药：' + h.meds,
+      '④ 近期基线化验：' + h.labs,
+      '⑤ 血型与过敏：' + h.bloodAndAllergy,
+      '   红线与主诊：' + h.redline + ' | 主诊：' + h.primaryTeam,
+      '   定点接手医院：' + h.hospital,
+    ].join('\n')
+  }
+
+  function openErHandoffModal() {
+    openDialog({
+      eyebrow: '急诊接手模式（30 秒速览）',
+      title: '🚑 急诊医生接手卡',
+      body: erHandoffHtml() + '<p class="small-note" style="margin-top:10px">私密记录已自动过滤；缺失字段诚实标为「未登记」，不自动补零。</p>',
+      foot: '<button class="btn-ghost" type="button" data-action="close-dialog">关闭</button>'
+        + '<button class="btn-ghost" type="button" data-action="copy-er-handoff">复制接手卡</button>'
+        + '<button class="btn-primary" type="button" data-goto="emergency/handoff" data-action="close-dialog">打开完整交接页</button>',
+    })
   }
 
   /* ---------------- 档案 ---------------- */
@@ -597,10 +683,33 @@
       return '<button class="path-card" type="button" data-goto="' + s[3] + '"><span class="path-num">' + s[0] + '</span><b>' + s[1] + '</b><span>' + s[2] + '</span></button>'
     }).join('')
 
-    return pageHead('看板', '把「现在要不要求助」放在第一屏，其余按预防 → 管理 → 处置 → 后续慢慢准备。',
-      '<button class="btn-primary" type="button" data-goto="monitor/today">记录一次</button><button class="btn-ghost" type="button" data-goto="emergency/handoff">带摘要就诊</button>')
-      + '<div class="emergency-strip"><div><strong>出现呕血、咖啡渣样呕吐、黑便/血便，或头晕到站不稳</strong><span>不要等待填写记录，先拨打 120 或去最近的急诊；本页不判断出血量，也不能排除危险。</span></div>'
+    var pl = plan()
+    var fiveSteps = [
+      ['01 · 预防避坑', '高危药物核对与居家防线', 'prevent/checklist', false],
+      ['02 · 30秒识别', '红黄绿求助信号与红线卡', 'prevent/daily', false],
+      ['03 · 提前备院', '定点急诊能力与 30 秒接手卡', 'emergency/plan', true],
+      ['04 · 就诊处置', '等待 120 现场安全动作', 'emergency/scene', false],
+      ['05 · 恢复监控', '4组8项指标卡与止血泳道', 'metrics/hb', false],
+    ].map(function (s) {
+      return '<button class="five-step-card' + (s[3] ? ' is-er' : '') + '" type="button" data-goto="' + s[2] + '"><span class="path-num">' + s[0] + '</span><b>' + s[1] + '</b><span>点击进入</span></button>'
+    }).join('')
+    var capTags = (pl.hospitalCapabilities || []).length
+      ? pl.hospitalCapabilities.map(function (c) { return '<span class="badge teal">' + esc(c) + '</span>' }).join('')
+      : '<span class="badge amber">尚未核对急诊救治能力</span>'
+
+    return pageHead('看板', '急症五步闭环：预防 → 识别 → 提前备院与医生接手 → 就诊处置 → 恢复期监控。',
+      '<button class="btn-danger" type="button" data-action="er-handoff-modal">🚑 急诊医生接手卡</button><button class="btn-primary" type="button" data-goto="monitor/today">记录一次</button><button class="btn-ghost" type="button" data-goto="emergency/handoff">带摘要就诊</button>')
+      + '<div class="emergency-strip"><div><strong>出现呕血、咖啡渣样呕吐、黑便/血便，或头晕到站不稳</strong><span>不要等待填写记录，先拨打 120 或去已备好的定点急诊；本页不判断出血量，也不能排除危险。</span></div>'
       + '<div class="row"><a class="btn-danger" href="tel:120" aria-label="拨打 120">拨打 120</a><button class="btn-ghost" type="button" data-goto="emergency/scene">现场怎么做</button></div></div>'
+      + '<div class="five-step-grid">' + fiveSteps + '</div>'
+      + '<section class="prestage-card"><div class="card-head"><div><h3>🏥 提前备院与急诊医生接手预案（平时填好 · 发作即用）</h3><p>避免突发时送错无急诊内镜/血库能力的医院，让急诊值班医生 30 秒看清关键背景与禁忌。</p></div>'
+      + '<div class="row"><button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">打开 30 秒接手卡</button><button class="btn-ghost btn-sm" type="button" data-goto="emergency/plan">修改备院预案</button></div></div>'
+      + '<div class="prestage-grid">'
+      + '<div class="prestage-item"><span>定点接手医院</span><b>' + esc(pl.hospital || '未填（请先在送医预案填好）') + '</b></div>'
+      + '<div class="prestage-item"><span>主诊团队 / 联系人</span><b>' + esc(pl.primaryTeam || pl.contact || '未填') + '</b></div>'
+      + '<div class="prestage-item"><span>血型与过敏史</span><b>' + esc((pl.bloodType || '血型未填') + ' · ' + (pl.allergy || '过敏史未填')) + '</b></div>'
+      + '<div class="prestage-item"><span>抗栓/NSAIDs 最后服药</span><b>' + esc(pl.lastAntithromboticTime || meds) + '</b></div>'
+      + '</div><div class="tags" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">' + capTags + '</div></section>'
       + '<section class="hero"><div class="hero-copy"><span class="eyebrow">' + esc(p.isDemo ? '合成示例 · 全程演示' : '我的档案') + '</span><h1>' + esc((p.name || '').replace(/\s*·.*$/, '') || '你好') + '，今天先看这三件事</h1>'
       + '<p>' + esc(summary) + '</p>'
       + '<div class="hero-actions"><button class="btn-primary" type="button" data-goto="monitor/today">记一次今天的情况</button><button class="btn-ghost" type="button" data-goto="aftercare/questions">整理要问医生的问题</button><button class="btn-ghost" type="button" data-action="export-summary">导出交接摘要</button></div></div>'
@@ -852,22 +961,33 @@
         + '</section></div>'
     } else if (sub === 'plan') {
       var planData = plan()
-      body = '<section class="card" style="max-width:820px"><div class="card-head"><div><h3>我的送医预案</h3><p>自己填、自己改；只存本机。紧急时家属可直接照着做。</p></div><span class="badge amber">待与家人确认</span></div>'
+      var caps = planData.hospitalCapabilities || []
+      body = '<section class="card" style="max-width:860px"><div class="card-head"><div><h3>我的送医预案（提前备院与接手信息）</h3><p>自己填、自己改；只存本机。紧急时家属可直接照着送定点医院，并一键亮出 30 秒接手卡。</p></div><span class="badge amber">待与家人确认</span></div>'
         + '<div class="form-grid">'
-        + '<div class="field"><label for="planHospital">常去的医院 / 科室</label><input id="planHospital" value="' + esc(planData.hospital) + '" placeholder="例如：XX 医院消化内科（内镜中心）"></div>'
+        + '<div class="field"><label for="planHospital">定点接手医院 / 科室</label><input id="planHospital" value="' + esc(planData.hospital) + '" placeholder="例如：XX 医院消化内科（7×24h 急诊内镜中心）"></div>'
         + '<div class="field"><label for="planNext">下次复查日期</label><input type="date" id="planNext" value="' + esc(planData.nextVisit) + '"></div>'
-        + '<div class="field"><label for="planTransport">怎么去 / 需要多久</label><input id="planTransport" value="' + esc(planData.transport) + '" placeholder="例如：家属驾车 25 分钟；夜间走急诊"></div>'
+        + '<div class="field"><label for="planTransport">怎么去 / 夜间路线</label><input id="planTransport" value="' + esc(planData.transport) + '" placeholder="例如：家属驾车 25 分钟；夜间走急诊绿色通道"></div>'
         + '<div class="field"><label for="planContact">紧急联系人</label><input id="planContact" value="' + esc(planData.contact) + '" placeholder="例如：女儿（同城）"></div>'
+        + '<div class="field"><label for="planTeam">主诊团队 / 日间随访联络</label><input id="planTeam" value="' + esc(planData.primaryTeam || '') + '" placeholder="例如：胰腺外科 & 消化内镜随访团队"></div>'
+        + '<div class="field"><label for="planBlood">血型</label><input id="planBlood" value="' + esc(planData.bloodType || '') + '" placeholder="例如：A 型 Rh(+)"></div>'
+        + '<div class="field"><label for="planAllergy">既往药物过敏史 / 禁忌</label><input id="planAllergy" value="' + esc(planData.allergy || '') + '" placeholder="例如：青霉素皮试阳性"></div>'
+        + '<div class="field"><label for="planLastMed">抗栓 / NSAIDs 最后服药时间</label><input id="planLastMed" value="' + esc(planData.lastAntithromboticTime || '') + '" placeholder="例如：阿司匹林 100mg（2026-10-27 暂停）"></div>'
         + '</div>'
-        + '<div class="form-actions"><button class="btn-primary" type="button" data-action="save-plan">保存预案</button><span class="result-line" id="planNote">只保存在本机。</span></div>'
+        + '<fieldset class="field" style="margin-top:12px"><legend>提前核对：该定点医院是否具备以下救治能力</legend><div class="chips" id="planCaps">'
+        + CAPABILITY_OPTIONS.map(function (c) {
+          return '<label class="chip"><input type="checkbox" value="' + esc(c) + '"' + (caps.indexOf(c) >= 0 ? ' checked' : '') + '> ' + esc(c) + '</label>'
+        }).join('') + '</div></fieldset>'
+        + '<div class="form-actions"><button class="btn-primary" type="button" data-action="save-plan">保存预案</button><button class="btn-danger" type="button" data-action="er-handoff-modal">预览急诊医生接手卡</button><span class="result-line" id="planNote">只保存在本机。</span></div>'
         + '<div class="alert info" style="margin-top:12px">预案不替代急救电话；如果正在出血，先拨 120。</div>'
         + sourceLine('本页是「你自己的安排」，不是医院转诊建议；医院选择与就诊安排请以官方信息为准。') + '</section>'
         + '<section class="section"><div class="section-head"><h2>预案里建议写清楚的四件事</h2></div><div class="grid four">'
-        + [['最近一次出血记录', '时间、颜色、次数'], ['用药清单', '药名、剂量、最后一次'], ['报告位置', '出院小结、胃镜报告'], ['谁做什么', '谁拨 120、谁带资料']].map(function (x) {
+        + [['定点救治能力', '急诊内镜/介入/血库'], ['用药与最后时间', '抗凝/抗板/止痛药'], ['血型与过敏禁忌', '快速供急诊核对'], ['谁做什么', '谁拨 120、谁带资料']].map(function (x) {
           return '<div class="card"><h4>' + x[0] + '</h4><p class="small-note">' + x[1] + '</p></div>'
         }).join('') + '</div></section>'
     } else {
-      body = '<div class="grid side"><section class="card"><div class="card-head"><div><h3>就诊交接摘要</h3><p>按时间倒序整理未标私密的记录；给医生看，不替代病历。</p></div><span class="badge">' + (state.isDemoProfile ? '合成示例' : '本机记录') + '</span></div>'
+      body = '<section class="card" style="margin-bottom:16px">' + erHandoffHtml()
+        + '<div class="form-actions" style="margin-top:12px"><button class="btn-danger" type="button" data-action="copy-er-handoff">复制 30 秒接手卡</button><button class="btn-ghost" type="button" data-goto="emergency/plan">修改备院预案</button></div></section>'
+        + '<div class="grid side"><section class="card"><div class="card-head"><div><h3>就诊交接摘要</h3><p>按时间倒序整理未标私密的记录；给医生看，不替代病历。</p></div><span class="badge">' + (state.isDemoProfile ? '合成示例' : '本机记录') + '</span></div>'
         + '<pre id="handoffText" style="white-space:pre-wrap;font:12.5px/1.7 inherit;background:#faf6ee;border:1px solid var(--line);border-radius:10px;padding:14px;max-height:420px;overflow:auto">' + esc(summaryText()) + '</pre>'
         + '<div class="form-actions"><button class="btn-primary" type="button" data-action="copy-summary">复制摘要</button><button class="btn-ghost" type="button" data-action="export-summary">下载文本</button><button class="btn-ghost" type="button" data-action="agent-draft">填入 AI 草稿（不发送）</button></div>'
         + '<p class="small-note" style="margin-top:10px">摘要不是诊断，也不能用来判断是否安全；缺失信息保持空白，不表示没有症状。</p></section>'
@@ -900,6 +1020,8 @@
         }).join('') + '</div>' : '<div class="empty">还没有治疗记录。</div>')
         + '<p class="small-note" style="margin-top:10px">治疗事件与血红蛋白变化在时间上接近，不代表因果；因果关系由医生判断。</p></section>'
         + '</div>'
+        + renderFlipMetricSection()
+        + renderOneMapSection(treats)
     } else if (sub === 'score') {
       var gi = gbsInputs(), gs = gbsScore(gi)
       var ai = aimsInputs()
@@ -951,6 +1073,144 @@
         + '<div class="row" style="margin-top:12px"><button class="btn-ghost" type="button" data-goto="monitor/today">＋ 记录一份报告</button></div>'
     }
     return pageHead('指标与评分', '血红蛋白、生命体征与医生常用评分放在一起；只做对照，不下结论。') + subnav('metrics') + body
+  }
+
+  function metricSeriesFor(code) {
+    if (code === 'SBP' || code === 'HR') {
+      return state.records.filter(function (r) { return r.vitals && r.vitals[code === 'SBP' ? 'sbp' : 'hr'] != null && r.date })
+        .map(function (r) { return { date: r.date, value: Number(r.vitals[code === 'SBP' ? 'sbp' : 'hr']) } })
+        .filter(function (p) { return Number.isFinite(p.value) })
+        .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) })
+    }
+    var reMap = {
+      HB: /血红蛋白|(^|\W)Hb($|\W)/i,
+      HCT: /血细胞比容|HCT/i,
+      BUN: /尿素氮|BUN/i,
+      INR: /INR|国际标准化比值/i,
+      ALB: /白蛋白|ALB/i,
+      PLT: /血小板|PLT/i,
+    }
+    var re = reMap[code]
+    if (!re) return []
+    return state.records.filter(function (r) { return r.kind === 'lab' && re.test(String(r.item || '')) && r.date && Number.isFinite(Number(r.value)) })
+      .map(function (r) { return { date: r.date, value: Number(r.value) } })
+      .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) })
+  }
+
+  var EIGHT_METRICS = [
+    { code: 'HB', name: '血红蛋白 (Hb)', group: '失血与贫血', unit: 'g/L', color: '#b42318', ref: '参考：成人女 ≥115 / 男 ≥130 g/L（以报告单为准）' },
+    { code: 'HCT', name: '血细胞比容 (HCT)', group: '失血与贫血', unit: '%', color: '#146356', ref: '参考：35%–50%（急性失血早期可滞后变化）' },
+    { code: 'SBP', name: '收缩压 (SBP)', group: '血流动力学', unit: 'mmHg', color: '#2c5f7c', ref: '对照：<90 mmHg 属休克急诊红旗' },
+    { code: 'HR', name: '静息脉搏 (HR)', group: '血流动力学', unit: '次/分', color: '#8a5a0c', ref: '对照：≥100 次/分提示代偿加快，结合血压看' },
+    { code: 'BUN', name: '尿素氮 (BUN)', group: '上消化道分解', unit: 'mmol/L', color: '#7c4d6b', ref: '上消化道出血常伴 BUN 相对升高，供医生评估' },
+    { code: 'INR', name: '凝血酶原 INR', group: '凝血与肝功', unit: '', color: '#5c1a13', ref: '参考：0.8–1.2（抗凝患者对照目标窗）' },
+    { code: 'ALB', name: '白蛋白 (ALB)', group: '凝血与肝功', unit: 'g/L', color: '#0d473e', ref: '参考：35–55 g/L（肝硬化/营养背景）' },
+    { code: 'PLT', name: '血小板 (PLT)', group: '凝血与止血', unit: '×10⁹/L', color: '#3b5998', ref: '参考：100–300 ×10⁹/L（<50 出血风险高）' },
+  ]
+
+  function miniSparkSvg(pts, color) {
+    if (!pts.length) return '<svg viewBox="0 0 180 40" width="180" height="40"><text x="4" y="24" font-size="11" fill="#9a9184">暂无趋势点</text></svg>'
+    var W = 180, H = 40, P = 6
+    var vals = pts.map(function (p) { return p.value })
+    var min = Math.min.apply(null, vals), max = Math.max.apply(null, vals)
+    if (max === min) { max = min + 1; min = min - 1 }
+    var coords = pts.map(function (p, i) {
+      var x = pts.length === 1 ? W / 2 : P + (i / (pts.length - 1)) * (W - 2 * P)
+      var y = P + ((max - p.value) / (max - min)) * (H - 2 * P)
+      return { x: x, y: y }
+    })
+    var path = coords.length >= 2 ? monotonePath(coords) : ''
+    var dots = coords.map(function (c) { return '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="2.6" fill="' + color + '"/>' }).join('')
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="180" height="40" aria-hidden="true">'
+      + (path ? '<path d="' + path + '" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round"/>' : '')
+      + dots + '</svg>'
+  }
+
+  function renderFlipMetricSection() {
+    var cards = EIGHT_METRICS.map(function (m) {
+      var pts = metricSeriesFor(m.code)
+      var last = pts.length ? pts[pts.length - 1] : null
+      var recent = pts.slice(-4).reverse()
+      return '<button type="button" class="flip-card" data-flip-card="' + m.code + '">'
+        + '<div class="flip-inner">'
+        + '<div class="flip-face flip-front">'
+        + '<div class="flip-head"><b>' + esc(m.name) + '</b><span class="badge">' + esc(m.group) + '</span></div>'
+        + '<div class="flip-val">' + (last ? esc(last.value) + '<small>' + esc(m.unit) + '</small>' : '<small>暂无</small>') + '</div>'
+        + miniSparkSvg(pts, m.color)
+        + '<div class="flip-hint"><span>' + (last ? fmtDate(last.date) : '待录入') + '</span><span>点击翻转看明细 ↻</span></div>'
+        + '</div>'
+        + '<div class="flip-face flip-back">'
+        + '<div class="flip-head"><b>' + esc(m.name) + '</b><span>返回 ↺</span></div>'
+        + '<p class="small-note" style="font-size:11px;line-height:1.4">' + esc(m.ref) + '</p>'
+        + '<div class="flip-rows">' + (recent.length ? recent.map(function (r) {
+          return '<div class="flip-row"><span>' + fmtDate(r.date) + '</span><b>' + esc(r.value) + ' ' + esc(m.unit) + '</b></div>'
+        }).join('') : '<div class="small-note">暂无历史测量</div>') + '</div>'
+        + '</div></div></button>'
+    }).join('')
+    return '<section class="section"><div class="section-head"><h2>4 组 8 项 3D 翻转指标卡（恢复期监控）</h2><p>点击任意卡片翻转查看参考范围与近 4 次历史记录</p></div>'
+      + '<div class="flip-grid">' + cards + '</div></section>'
+  }
+
+  function renderOneMapSection(treats) {
+    var selected = ['HB', 'SBP', 'HR', 'BUN']
+    var active = EIGHT_METRICS.filter(function (m) { return selected.indexOf(m.code) >= 0 })
+    var allDates = []
+    active.forEach(function (m) {
+      metricSeriesFor(m.code).forEach(function (p) { if (allDates.indexOf(p.date) < 0) allDates.push(p.date) })
+    })
+    allDates.sort()
+    var times = allDates.map(parseDay).filter(function (x) { return x != null })
+    if (!times.length) return ''
+    var t0 = Math.min.apply(null, times), t1 = Math.max.apply(null, times)
+    if (t1 === t0) t1 = t0 + 86400000
+    var W = 840, H = 310, padL = 44, padR = 168, padT = 76, padB = 38
+    function xOf(d) {
+      var t = parseDay(d); if (t == null) return padL
+      var r = (t - t0) / (t1 - t0)
+      return padL + Math.max(0, Math.min(1, r)) * (W - padL - padR)
+    }
+    var lanes = treats.filter(function (tr) { var t = parseDay(tr.date); return t != null && t >= t0 && t <= t1 }).slice(-3)
+    var laneColors = ['#146356', '#2c5f7c', '#7c4d6b']
+    var laneSvg = lanes.map(function (tr, i) {
+      var x = xOf(tr.date), y = 14 + i * 18
+      return '<rect x="' + x.toFixed(1) + '" y="' + y + '" width="120" height="14" rx="7" fill="' + laneColors[i % laneColors.length] + '" opacity="0.16"/>'
+        + '<text x="' + (x + 6).toFixed(1) + '" y="' + (y + 10.5) + '" font-size="10" fill="' + laneColors[i % laneColors.length] + '">' + esc((tr.name || '').slice(0, 14)) + '</text>'
+    }).join('')
+    var endLabels = []
+    var curvesSvg = active.map(function (m) {
+      var pts = metricSeriesFor(m.code)
+      if (!pts.length) return ''
+      var vals = pts.map(function (p) { return p.value })
+      var min = Math.min.apply(null, vals), max = Math.max.apply(null, vals)
+      if (max === min) { max = min + 1; min = min - 1 }
+      var coords = pts.map(function (p) {
+        return { x: xOf(p.date), y: padT + ((max - p.value) / (max - min)) * (H - padT - padB), v: p.value }
+      })
+      var path = coords.length >= 2 ? monotonePath(coords) : ''
+      var dots = coords.map(function (c) { return '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="3.8" fill="#fff" stroke="' + m.color + '" stroke-width="2"/>' }).join('')
+      var lastC = coords[coords.length - 1]
+      endLabels.push({ y: lastC.y, text: m.name.split(' ')[0] + ' ' + lastC.v + m.unit, color: m.color })
+      return (path ? '<path d="' + path + '" fill="none" stroke="' + m.color + '" stroke-width="2.2"/>' : '') + dots
+    }).join('')
+    endLabels.sort(function (a, b) { return a.y - b.y })
+    for (var i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < 14) endLabels[i].y = endLabels[i - 1].y + 14
+    }
+    var labelsSvg = endLabels.map(function (l) {
+      return '<text x="' + (W - padR + 10) + '" y="' + (l.y + 4).toFixed(1) + '" font-size="11" font-weight="650" fill="' + l.color + '">' + esc(l.text) + '</text>'
+    }).join('')
+    var xTicks = ''
+    for (var k = 0; k < 5; k++) {
+      var tx = padL + (k / 4) * (W - padL - padR)
+      var td = new Date(t0 + (k / 4) * (t1 - t0)).toISOString().slice(0, 10)
+      xTicks += '<text class="axis-label" x="' + tx.toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle">' + fmtDate(td).slice(5) + '</text>'
+    }
+    return '<section class="section"><div class="section-head"><h2>多指标一图秀与内镜/药物止血泳道</h2><p>各指标按全期独立归一化（0–100%），单点不连线，右侧末端标签防重叠（padR=168）</p></div>'
+      + '<div class="card"><svg class="chart-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="多指标一图秀">'
+      + laneSvg + curvesSvg + labelsSvg + xTicks + '</svg>'
+      + '<div class="swimlane-legend">' + lanes.map(function (tr, i) {
+        return '<span><i class="swimlane-dot" style="background:' + laneColors[i % laneColors.length] + '"></i>' + fmtDate(tr.date) + ' ' + esc(tr.name) + '</span>'
+      }).join('') + '</div></div></section>'
   }
 
   function scoreCard(title, desc, vars, total, missing, note) {
@@ -1418,6 +1678,8 @@
     document.addEventListener('click', function (e) {
       var gotoEl = e.target.closest('[data-goto]')
       if (gotoEl) { goto(gotoEl.getAttribute('data-goto')); e.preventDefault(); return }
+      var flipEl = e.target.closest('[data-flip-card]')
+      if (flipEl) { flipEl.classList.toggle('flipped'); return }
       var sub = e.target.closest('[data-sub]')
       if (sub) {
         state.sub = sub.getAttribute('data-sub')
@@ -1501,17 +1763,23 @@
     if (action === 'help') { openHelp(); return }
     if (action === 'about') { openAbout(); return }
     if (action === 'close-dialog') { closeDialog(); return }
+    if (action === 'er-handoff-modal') { openErHandoffModal(); return }
+    if (action === 'copy-er-handoff') { copyText(erHandoffPlainText()); return }
     if (action === 'copy-summary') { copyText('消化道出血就诊事实摘要（用户记录；非诊断）\n' + summaryText()); return }
     if (action === 'export-summary') { downloadText(); return }
     if (action === 'clear-quick') { var form = $('quickForm'); if (form) form.reset(); toast('已清空本次输入'); return }
     if (action === 'save-plan') {
+      var caps = [].slice.call(document.querySelectorAll('#planCaps input:checked')).map(function (x) { return x.value })
       var next = {
         hospital: ($('planHospital') || {}).value || '', nextVisit: ($('planNext') || {}).value || '',
         transport: ($('planTransport') || {}).value || '', contact: ($('planContact') || {}).value || '',
+        primaryTeam: ($('planTeam') || {}).value || '', bloodType: ($('planBlood') || {}).value || '',
+        allergy: ($('planAllergy') || {}).value || '', lastAntithromboticTime: ($('planLastMed') || {}).value || '',
+        hospitalCapabilities: caps,
       }
       savePlan(next)
       if ($('planNote')) $('planNote').textContent = '已保存到本机'
-      toast('送医预案已保存到本机')
+      toast('送医与备院预案已保存到本机')
       return
     }
     if (action === 'save-aftercare') {

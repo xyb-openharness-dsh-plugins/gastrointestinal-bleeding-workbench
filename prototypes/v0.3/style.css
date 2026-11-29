@@ -319,6 +319,12 @@ dialog::backdrop{background:rgba(36,31,26,.42);backdrop-filter:blur(2px)}
 .er-hosp-meta{font-size:12.5px;color:var(--ink-2);line-height:1.55}
 .er-hosp-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:10px;border-top:1px dashed var(--line)}
 .er-hosp-form{margin-top:16px}
+.er-gate-box{background:#fff8f6;border:1.5px solid #efc4bd;border-radius:12px;padding:12px 14px;margin-top:12px}
+.er-gate-check{display:flex;align-items:flex-start;gap:8px;font-size:12.8px;font-weight:650;color:var(--coral-deep);margin-top:10px;cursor:pointer}
+.er-gate-check input{width:auto;margin-top:3px;accent-color:var(--coral)}
+.er-verify-row{display:flex;align-items:center;gap:6px;font-size:11.8px;padding:6px 9px;border-radius:8px;background:var(--teal-soft);color:var(--teal-deep);font-weight:650}
+.er-verify-row.pending{background:var(--amber-soft);color:var(--amber);cursor:pointer}
+.er-verify-row.pending input{width:auto;margin:0;accent-color:var(--amber)}
 @media(max-width:1100px){
   .five-step-grid,.prestage-grid,.flip-grid,.score-quick-grid,.er-hosp-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }

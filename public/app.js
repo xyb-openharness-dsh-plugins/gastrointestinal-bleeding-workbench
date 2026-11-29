@@ -249,11 +249,22 @@
     var opts = erHospitalOptions()
     var idx = opts.findIndex(function (r) { return String(r.id) === String(id) })
     if (idx <= 0) return
+    if (!opts[idx].capabilityVerified) {
+      toast('请先在该卡片打勾核实「救治能力（防送错医院）」，再设为 TOP 1 🏠❤️ 首选')
+      return
+    }
     var moved = opts.splice(idx, 1)[0]
     opts.unshift(moved)
     var ranked = opts.map(function (r, i) { return Object.assign({}, r, { priorityRank: i + 1 }) })
     var others = state.records.filter(function (r) { return !(r.kind === 'hospital' && r.isEmergencyOption) })
     persistRecords(others.concat(ranked), '已设为优选送医方案（TOP 1 🏠❤️）')
+  }
+  function toggleErHospitalVerified(id, checked) {
+    var next = state.records.map(function (r) {
+      if (String(r.id) !== String(id)) return r
+      return Object.assign({}, r, { capabilityVerified: !!checked })
+    })
+    persistRecords(next, checked ? '已打勾确认该院救治能力（写入 SQLite）' : '已取消救治能力核实标记')
   }
   function deleteErHospitalOption(id) {
     var next = normalizeErHospitalRanks(state.records.filter(function (r) { return String(r.id) !== String(id) }))
@@ -1182,6 +1193,9 @@
             + (h.note ? '<div><b>接手交代：</b>' + esc(h.note) + '</div>' : '')
             + '</div>'
             + (capHtml ? '<div class="tags" style="display:flex;gap:5px;flex-wrap:wrap">' + capHtml + '</div>' : '')
+            + (h.capabilityVerified
+              ? '<div class="er-verify-row">✓ 已打勾核实救治能力（防送错医院门禁已过）</div>'
+              : '<label class="er-verify-row pending"><input type="checkbox" data-er-verify="' + esc(h.id) + '"> 点此打勾确认：已核实该院救治能力（未核实禁设首选）</label>')
             + '<div class="er-hosp-actions">'
             + (!isTop1 ? '<button class="btn-sm btn-danger" type="button" data-er-primary="' + esc(h.id) + '">设为首选 🏠❤️</button>' : '')
             + '<button class="btn-sm" type="button" data-er-edit="' + esc(h.id) + '">编辑</button>'
@@ -1204,10 +1218,11 @@
         + '<div class="field"><label for="ehTransport">预计车程与夜间路线</label><input id="ehTransport" value="' + esc(editItem ? editItem.transport : '') + '" placeholder="例如：家属驾车 20 分钟；夜间走急诊绿色通道"></div>'
         + '<div class="field" style="grid-column:1/-1"><label for="ehNote">到院接手交代要点（原发背景/过敏/止血史）</label><input id="ehNote" value="' + esc(editItem ? editItem.note : '') + '" placeholder="例如：胰体尾+脾切除术后胃底静脉曲张，青霉素过敏"></div>'
         + '</div>'
-        + '<fieldset class="field" style="margin-top:12px"><legend>针对病情的处置能力核对</legend><div class="chips" id="ehCaps">'
+        + '<div class="er-gate-box"><fieldset class="field"><legend>🔒 防送错医院强制核对（至少勾选 1 项该院救治能力，并打勾确认后方可保存）</legend><div class="chips" id="ehCaps">'
         + CAPABILITY_OPTIONS.map(function (c) {
           return '<label class="chip"><input type="checkbox" value="' + esc(c) + '"' + (editCaps.indexOf(c) >= 0 ? ' checked' : '') + '> ' + esc(c) + '</label>'
         }).join('') + '</div></fieldset>'
+        + '<label class="er-gate-check"><input type="checkbox" id="ehVerifyGate"' + (editItem && editItem.capabilityVerified ? ' checked' : '') + '> 我已向该院或主诊团队核实上述急诊救治能力（如 24h 急诊内镜 / 介入 / 血库），防止发作时送错无救治能力医院</label></div>'
         + '<div class="form-actions"><button class="btn-primary" type="button" data-action="er-hosp-save">' + (editItem ? '保存修改（SQLite）' : '保存方案（写入 SQLite）') + '</button>'
         + '<span class="result-line">所有新增、编辑、删除与拖拽排序均写入本机 SQLite。</span></div></section>'
     } else if (sub === 'plan') {
@@ -2037,6 +2052,8 @@
       if (e.target.id === 'kindFilter') { state.kindFilter = e.target.value; renderPage(); return }
       var sf = e.target.getAttribute && e.target.getAttribute('data-score-field')
       if (sf) { applyLiveScoreField(sf, e.target.value); return }
+      var erv = e.target.getAttribute && e.target.getAttribute('data-er-verify')
+      if (erv) { toggleErHospitalVerified(erv, e.target.checked); return }
       if (e.target.getAttribute && e.target.getAttribute('data-check') != null) {
         var idx = e.target.getAttribute('data-check')
         try { localStorage.setItem('gib.check.' + state.currentKey + '.' + idx, e.target.checked ? '1' : '0') } catch (err) { /* 隐私模式 */ }
@@ -2146,11 +2163,14 @@
       var transport = (($('ehTransport') || {}).value || '').trim()
       var note = (($('ehNote') || {}).value || '').trim()
       var caps = [].slice.call(document.querySelectorAll('#ehCaps input:checked')).map(function (x) { return x.value })
+      var verified = !!($('ehVerifyGate') && $('ehVerifyGate').checked)
+      if (!caps.length) { toast('请至少勾选 1 项该院具备的急诊救治能力（防送错医院）'); return }
+      if (!verified) { toast('请先勾选「我已核实该院救治能力」强制确认框，再保存方案'); return }
       var opts = erHospitalOptions()
       if (state.editingErHospitalId) {
         var nextEdit = state.records.map(function (r) {
           if (String(r.id) !== String(state.editingErHospitalId)) return r
-          return Object.assign({}, r, { place: place, doctor: doctor, phone: phone, transport: transport, note: note, capabilities: caps, sourceNote: '应急医院预案（手工编辑）' })
+          return Object.assign({}, r, { place: place, doctor: doctor, phone: phone, transport: transport, note: note, capabilities: caps, capabilityVerified: true, sourceNote: '应急医院预案（手工编辑）' })
         })
         state.editingErHospitalId = null
         persistRecords(nextEdit, '已更新应急医院方案并写入 SQLite')
@@ -2159,7 +2179,7 @@
       if (opts.length >= 3) { render(); toast('请先编辑或删除现有卡片后再新增'); return }
       var rec = {
         id: 'erhosp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
-        kind: 'hospital', isEmergencyOption: true, priorityRank: opts.length + 1,
+        kind: 'hospital', isEmergencyOption: true, priorityRank: opts.length + 1, capabilityVerified: true,
         date: new Date().toISOString().slice(0, 10),
         place: place, doctor: doctor, phone: phone, transport: transport, note: note, capabilities: caps,
         recordedBy: '本人', sourceNote: '应急医院预案（手工录入）', createdAt: new Date().toISOString(),

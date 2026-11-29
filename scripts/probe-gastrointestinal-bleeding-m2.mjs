@@ -61,6 +61,7 @@ const ROUTES = [
   ['monitor/symptoms', '用药记录'],
   ['monitor/home-test', '家里可以测的'],
   ['emergency/scene', '按顺序做'],
+  ['emergency/hospitals', '应急医院'],
   ['emergency/plan', '我的送医预案'],
   ['emergency/handoff', '就诊交接摘要'],
   ['metrics/hb', '血红蛋白（Hb）'],

@@ -34,7 +34,7 @@
     ['dashboard', '看板', 'home', null, '全程'],
     ['prevent', '识别与预防', 'shield', [['daily', '日常识别'], ['risk', '风险因素'], ['checklist', '预防清单']], '全程'],
     ['monitor', '家庭监测', 'pulse', [['today', '今日记录'], ['all', '全部记录'], ['symptoms', '症状与用药'], ['home-test', '家庭能测什么']], '全程'],
-    ['emergency', '急诊与送医', 'siren', [['scene', '现场处理'], ['plan', '送医预案'], ['handoff', '交接摘要']], '全程'],
+    ['emergency', '急诊与送医', 'siren', [['scene', '现场处理'], ['hospitals', '应急医院和医生'], ['plan', '送医预案'], ['handoff', '交接摘要']], '全程'],
     ['metrics', '指标与评分', 'chart', [['hb', '血红蛋白趋势'], ['score', '评分模型'], ['reports', '报告对照']], '管理'],
     ['aftercare', '复诊与后续', 'calendar', [['plan', '出院后计划'], ['visits', '复查安排'], ['questions', '问题清单']], '管理'],
     ['varices', '静脉曲张专项', 'varices', [['why', '为什么会发生'], ['monitor', '监测与复查'], ['post-splenectomy', '脾切除后']], '管理'],
@@ -45,7 +45,7 @@
     'dashboard',
     'prevent', 'prevent/daily', 'prevent/risk', 'prevent/checklist',
     'monitor', 'monitor/today', 'monitor/all', 'monitor/symptoms', 'monitor/home-test',
-    'emergency', 'emergency/scene', 'emergency/plan', 'emergency/handoff',
+    'emergency', 'emergency/scene', 'emergency/hospitals', 'emergency/plan', 'emergency/handoff',
     'metrics', 'metrics/hb', 'metrics/score', 'metrics/reports',
     'aftercare', 'aftercare/plan', 'aftercare/visits', 'aftercare/questions',
     'varices', 'varices/why', 'varices/monitor', 'varices/post-splenectomy',
@@ -135,6 +135,8 @@
     scoreMode: 'manual',
     scoreDraft: null,
     voiceText: '',
+    editingErHospitalId: null,
+    dragErHospId: null,
   }
 
   /* ---------------- 小工具 ---------------- */
@@ -214,11 +216,57 @@
     return apiFetch('/subjects/' + encodeURIComponent(p.profileKey) + '/records').then(function (data) { state.records = data.records || [] })
   }
 
+  function erHospitalOptions() {
+    return state.records.filter(function (r) { return r.kind === 'hospital' && r.isEmergencyOption })
+      .slice()
+      .sort(function (a, b) {
+        var ra = a.priorityRank != null ? Number(a.priorityRank) : 999
+        var rb = b.priorityRank != null ? Number(b.priorityRank) : 999
+        if (ra !== rb) return ra - rb
+        return String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      })
+  }
+  function normalizeErHospitalRanks(records) {
+    var others = records.filter(function (r) { return !(r.kind === 'hospital' && r.isEmergencyOption) })
+    var opts = records.filter(function (r) { return r.kind === 'hospital' && r.isEmergencyOption })
+      .sort(function (a, b) { return (a.priorityRank || 999) - (b.priorityRank || 999) })
+      .map(function (r, idx) { return Object.assign({}, r, { priorityRank: idx + 1 }) })
+    return others.concat(opts)
+  }
+  function reorderErHospitals(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return
+    var opts = erHospitalOptions()
+    var fromIdx = opts.findIndex(function (r) { return String(r.id) === String(fromId) })
+    var toIdx = opts.findIndex(function (r) { return String(r.id) === String(toId) })
+    if (fromIdx < 0 || toIdx < 0) return
+    var moved = opts.splice(fromIdx, 1)[0]
+    opts.splice(toIdx, 0, moved)
+    var ranked = opts.map(function (r, idx) { return Object.assign({}, r, { priorityRank: idx + 1 }) })
+    var others = state.records.filter(function (r) { return !(r.kind === 'hospital' && r.isEmergencyOption) })
+    persistRecords(others.concat(ranked), '已调整应急医院优先级（TOP 1 🏠❤️ 已同步更新）')
+  }
+  function setPrimaryErHospital(id) {
+    var opts = erHospitalOptions()
+    var idx = opts.findIndex(function (r) { return String(r.id) === String(id) })
+    if (idx <= 0) return
+    var moved = opts.splice(idx, 1)[0]
+    opts.unshift(moved)
+    var ranked = opts.map(function (r, i) { return Object.assign({}, r, { priorityRank: i + 1 }) })
+    var others = state.records.filter(function (r) { return !(r.kind === 'hospital' && r.isEmergencyOption) })
+    persistRecords(others.concat(ranked), '已设为优选送医方案（TOP 1 🏠❤️）')
+  }
+  function deleteErHospitalOption(id) {
+    var next = normalizeErHospitalRanks(state.records.filter(function (r) { return String(r.id) !== String(id) }))
+    if (String(state.editingErHospitalId || '') === String(id)) state.editingErHospitalId = null
+    persistRecords(next, '已删除该应急医院方案')
+  }
+
   function plan() {
     var d = demoProfile(state.currentKey)
     var saved = null
     try { saved = JSON.parse(localStorage.getItem('gib.plan.' + state.currentKey) || 'null') } catch (e) { saved = null }
-    return Object.assign({
+    var top1 = erHospitalOptions()[0]
+    var base = Object.assign({
       nextVisit: '',
       hospital: '',
       hospitalCapabilities: [],
@@ -229,6 +277,13 @@
       allergy: '',
       lastAntithromboticTime: '',
     }, (d && d.carePlan) || {}, saved || {})
+    if (top1) {
+      base.hospital = top1.place || base.hospital
+      if (top1.doctor) base.primaryTeam = top1.doctor
+      if (top1.transport) base.transport = top1.transport
+      if (Array.isArray(top1.capabilities) && top1.capabilities.length) base.hospitalCapabilities = top1.capabilities
+    }
+    return base
   }
   function savePlan(next) {
     try { localStorage.setItem('gib.plan.' + state.currentKey, JSON.stringify(next)) } catch (e) { /* 隐私模式 */ }
@@ -1109,6 +1164,52 @@
         + '<div class="list-item"><span class="li-icon">药</span><span class="li-main"><b>抗凝/抗血小板/止痛药名称与最后一次时间</b></span></div>'
         + '<div class="list-item"><span class="li-icon">史</span><span class="li-main"><b>既往胃镜、溃疡、肝病、手术史</b><p>例如脾切除、胰腺手术</p></span></div></div></div>'
         + '</section></div>'
+    } else if (sub === 'hospitals') {
+      var opts = erHospitalOptions()
+      var editItem = state.editingErHospitalId ? opts.filter(function (r) { return String(r.id) === String(state.editingErHospitalId) })[0] : null
+      var cardsHtml = opts.length
+        ? '<div class="er-hosp-grid">' + opts.map(function (h, idx) {
+          var isTop1 = idx === 0
+          var capHtml = (h.capabilities || []).map(function (c) { return '<span class="badge teal">' + esc(c) + '</span>' }).join('')
+          return '<article class="er-hosp-card' + (isTop1 ? ' is-primary' : '') + '" draggable="true" data-er-card-id="' + esc(h.id) + '">'
+            + (isTop1 ? '<span class="er-hosp-home-badge" title="默认首选送医方案">🏠❤️ 首选送医</span>' : '')
+            + '<div class="er-hosp-rank">' + (isTop1 ? 'TOP 1 · 优选方案（拖拽可调序）' : ('TOP ' + (idx + 1) + ' · 备选方案（拖拽可调序）')) + '</div>'
+            + '<div class="er-hosp-title">' + esc(h.place || '未填医院名称') + '</div>'
+            + '<div class="er-hosp-meta">'
+            + '<div><b>接手医生：</b>' + esc(h.doctor || '待填医生/值班组') + '</div>'
+            + '<div><b>联络电话：</b>' + esc(h.phone || '未填') + '</div>'
+            + '<div><b>车程路线：</b>' + esc(h.transport || '未填') + '</div>'
+            + (h.note ? '<div><b>接手交代：</b>' + esc(h.note) + '</div>' : '')
+            + '</div>'
+            + (capHtml ? '<div class="tags" style="display:flex;gap:5px;flex-wrap:wrap">' + capHtml + '</div>' : '')
+            + '<div class="er-hosp-actions">'
+            + (!isTop1 ? '<button class="btn-sm btn-danger" type="button" data-er-primary="' + esc(h.id) + '">设为首选 🏠❤️</button>' : '')
+            + '<button class="btn-sm" type="button" data-er-edit="' + esc(h.id) + '">编辑</button>'
+            + '<button class="btn-sm" type="button" data-er-del="' + esc(h.id) + '">删除</button>'
+            + '</div></article>'
+        }).join('') + '</div>'
+        : '<div class="empty">还没有设置应急医院和医生方案，请在下方手工添加 TOP 1–3 方案（写入本机 SQLite）。</div>'
+
+      var editCaps = (editItem && editItem.capabilities) || []
+      body = '<div class="alert info row between"><span>针对当前病情预先维护 <strong>TOP 1–3 应急医院与接手医生</strong>；支持卡片拖拽调序，<strong>默认第 1 个（右上角 🏠❤️ 标志）</strong>为优选方案并自动同步至看板与 30 秒急诊接手卡。</span>'
+        + '<button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">预览 30 秒接手卡</button></div>'
+        + cardsHtml
+        + '<section class="card er-hosp-form"><div class="card-head"><div><h3>' + (editItem ? '编辑应急医院方案' : '手工新增应急医院与医生方案（TOP 1–3 · 保存 SQLite）') + '</h3>'
+        + '<p>' + (editItem ? '修改后点击保存即可更新 SQLite。' : ('当前已存 ' + opts.length + ' / 3 个方案；建议最多维护 3 个（首选 + 备选 + 就近稳压）。')) + '</p></div>'
+        + (editItem ? '<button class="btn-ghost btn-sm" type="button" data-action="er-hosp-cancel">取消编辑</button>' : '') + '</div>'
+        + '<div class="form-grid">'
+        + '<div class="field"><label for="ehPlace">应急医院与急诊科室名称（必填）</label><input id="ehPlace" value="' + esc(editItem ? editItem.place : '') + '" placeholder="例如：XX 医院消化内科（7×24h 急诊内镜中心）"></div>'
+        + '<div class="field"><label for="ehDoctor">接手医生 / 主诊团队</label><input id="ehDoctor" value="' + esc(editItem ? editItem.doctor : '') + '" placeholder="例如：王主任 · 消化内镜急诊组"></div>'
+        + '<div class="field"><label for="ehPhone">急诊 / 科室联络电话</label><input id="ehPhone" value="' + esc(editItem ? editItem.phone : '') + '" placeholder="例如：010-55558801"></div>'
+        + '<div class="field"><label for="ehTransport">预计车程与夜间路线</label><input id="ehTransport" value="' + esc(editItem ? editItem.transport : '') + '" placeholder="例如：家属驾车 20 分钟；夜间走急诊绿色通道"></div>'
+        + '<div class="field" style="grid-column:1/-1"><label for="ehNote">到院接手交代要点（原发背景/过敏/止血史）</label><input id="ehNote" value="' + esc(editItem ? editItem.note : '') + '" placeholder="例如：胰体尾+脾切除术后胃底静脉曲张，青霉素过敏"></div>'
+        + '</div>'
+        + '<fieldset class="field" style="margin-top:12px"><legend>针对病情的处置能力核对</legend><div class="chips" id="ehCaps">'
+        + CAPABILITY_OPTIONS.map(function (c) {
+          return '<label class="chip"><input type="checkbox" value="' + esc(c) + '"' + (editCaps.indexOf(c) >= 0 ? ' checked' : '') + '> ' + esc(c) + '</label>'
+        }).join('') + '</div></fieldset>'
+        + '<div class="form-actions"><button class="btn-primary" type="button" data-action="er-hosp-save">' + (editItem ? '保存修改（SQLite）' : '保存方案（写入 SQLite）') + '</button>'
+        + '<span class="result-line">所有新增、编辑、删除与拖拽排序均写入本机 SQLite。</span></div></section>'
     } else if (sub === 'plan') {
       var planData = plan()
       var caps = planData.hospitalCapabilities || []
@@ -1439,7 +1540,7 @@
         + '<div class="form-actions"><button class="btn-primary" type="button" data-action="save-aftercare">保存</button></div>'
         + '<p class="small-note" style="margin-top:8px">日期只做提醒，不替代医院预约。</p></section></div>'
     } else if (sub === 'visits') {
-      var visits = state.records.filter(function (r) { return r.kind === 'hospital' }).sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')) })
+      var visits = state.records.filter(function (r) { return r.kind === 'hospital' && !r.isEmergencyOption }).sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')) })
       body = '<div class="grid side"><section class="card"><div class="card-head"><div><h3>就诊记录时间线</h3><p>按日期倒序；来源于你自己的记录。</p></div><button class="btn-link" type="button" data-goto="monitor/today">＋ 记录就诊</button></div>'
         + (visits.length ? '<div class="list">' + visits.map(function (r) {
           return '<div class="list-item"><span class="li-icon">' + fmtDate(r.date).slice(5) + '</span><span class="li-main"><b>' + esc(r.place || '未填地点') + '</b><p>' + esc(r.reason || '') + (r.note ? ' · ' + esc(r.note) : '') + '</p></span></div>'
@@ -1749,6 +1850,7 @@
     $('breadcrumb').textContent = pageDef ? pageDef[1] + (sl ? ' · ' + sl : '') : '看板'
   }
 
+  function render() { renderPage() }
   function renderPage() {
     var page = state.page
     var def = PAGES.filter(function (p) { return p[0] === page })[0]
@@ -1890,6 +1992,12 @@
       if (del) { if (window.confirm('删除这条记录？删除后不可恢复。')) deleteRecord(del.getAttribute('data-delete-record')); return }
       var priv = e.target.closest('[data-toggle-private]')
       if (priv) { togglePrivate(priv.getAttribute('data-toggle-private')); return }
+      var erEdit = e.target.closest('[data-er-edit]')
+      if (erEdit) { state.editingErHospitalId = erEdit.getAttribute('data-er-edit'); renderPage(); return }
+      var erDel = e.target.closest('[data-er-del]')
+      if (erDel) { if (window.confirm('删除该应急医院方案？')) deleteErHospitalOption(erDel.getAttribute('data-er-del')); return }
+      var erPrim = e.target.closest('[data-er-primary]')
+      if (erPrim) { setPrimaryErHospital(erPrim.getAttribute('data-er-primary')); return }
       var saveT = e.target.closest('[data-save-trial]')
       if (saveT) { saveTrial(saveT.getAttribute('data-save-trial')); return }
       var unsave = e.target.closest('[data-unsave]')
@@ -1933,6 +2041,37 @@
         var idx = e.target.getAttribute('data-check')
         try { localStorage.setItem('gib.check.' + state.currentKey + '.' + idx, e.target.checked ? '1' : '0') } catch (err) { /* 隐私模式 */ }
       }
+    })
+    document.addEventListener('dragstart', function (e) {
+      var card = e.target.closest && e.target.closest('[data-er-card-id]')
+      if (!card) return
+      state.dragErHospId = card.getAttribute('data-er-card-id')
+      card.classList.add('is-dragging')
+      if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', state.dragErHospId) }
+    })
+    document.addEventListener('dragover', function (e) {
+      var card = e.target.closest && e.target.closest('[data-er-card-id]')
+      if (!card || !state.dragErHospId) return
+      e.preventDefault()
+      if (card.getAttribute('data-er-card-id') !== state.dragErHospId) card.classList.add('is-dragover')
+    })
+    document.addEventListener('dragleave', function (e) {
+      var card = e.target.closest && e.target.closest('[data-er-card-id]')
+      if (card) card.classList.remove('is-dragover')
+    })
+    document.addEventListener('drop', function (e) {
+      var card = e.target.closest && e.target.closest('[data-er-card-id]')
+      if (!card || !state.dragErHospId) return
+      e.preventDefault()
+      card.classList.remove('is-dragover')
+      var targetId = card.getAttribute('data-er-card-id')
+      var fromId = state.dragErHospId
+      state.dragErHospId = null
+      reorderErHospitals(fromId, targetId)
+    })
+    document.addEventListener('dragend', function () {
+      state.dragErHospId = null
+      ;[].slice.call(document.querySelectorAll('.er-hosp-card')).forEach(function (el) { el.classList.remove('is-dragging', 'is-dragover') })
     })
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && (e.target.id === 'matchKeyword' || e.target.id === 'trialKeyword')) { e.preventDefault(); if (e.target.id === 'matchKeyword') refreshMatch(); else doSearch() }
@@ -1995,6 +2134,38 @@
     }
     if (action === 'score-manual-reset') {
       state.scoreDraft = null; renderPage(); toast('已恢复为档案已存数据'); return
+    }
+    if (action === 'er-hosp-cancel') {
+      state.editingErHospitalId = null; renderPage(); return
+    }
+    if (action === 'er-hosp-save') {
+      var place = (($('ehPlace') || {}).value || '').trim()
+      if (!place) { toast('请填写应急医院与急诊科室名称'); return }
+      var doctor = (($('ehDoctor') || {}).value || '').trim()
+      var phone = (($('ehPhone') || {}).value || '').trim()
+      var transport = (($('ehTransport') || {}).value || '').trim()
+      var note = (($('ehNote') || {}).value || '').trim()
+      var caps = [].slice.call(document.querySelectorAll('#ehCaps input:checked')).map(function (x) { return x.value })
+      var opts = erHospitalOptions()
+      if (state.editingErHospitalId) {
+        var nextEdit = state.records.map(function (r) {
+          if (String(r.id) !== String(state.editingErHospitalId)) return r
+          return Object.assign({}, r, { place: place, doctor: doctor, phone: phone, transport: transport, note: note, capabilities: caps, sourceNote: '应急医院预案（手工编辑）' })
+        })
+        state.editingErHospitalId = null
+        persistRecords(nextEdit, '已更新应急医院方案并写入 SQLite')
+        return
+      }
+      if (opts.length >= 3) { render(); toast('请先编辑或删除现有卡片后再新增'); return }
+      var rec = {
+        id: 'erhosp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
+        kind: 'hospital', isEmergencyOption: true, priorityRank: opts.length + 1,
+        date: new Date().toISOString().slice(0, 10),
+        place: place, doctor: doctor, phone: phone, transport: transport, note: note, capabilities: caps,
+        recordedBy: '本人', sourceNote: '应急医院预案（手工录入）', createdAt: new Date().toISOString(),
+      }
+      persistRecords(state.records.concat([rec]), '已新增应急医院方案（TOP ' + rec.priorityRank + '）并写入 SQLite')
+      return
     }
     if (action === 'profiles') { openProfilesDialog(); return }
     if (action === 'new-profile') { openNewProfileDialog(); return }

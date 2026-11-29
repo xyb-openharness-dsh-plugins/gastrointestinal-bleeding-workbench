@@ -87,6 +87,12 @@ async function main() {
     await page.evaluate(() => window.GIWorkbench.switchProfile('b'))
     await new Promise((r) => setTimeout(r, 400))
     await page.screenshot({ path: join(OUT_DIR, '05-gbs-score-model.png') })
+
+    await page.goto(base + '#emergency/hospitals', { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.er-hosp-grid', { timeout: 8000 })
+    await page.evaluate(() => window.GIWorkbench.switchProfile('b'))
+    await new Promise((r) => setTimeout(r, 400))
+    await page.screenshot({ path: join(OUT_DIR, '06-emergency-hospitals-crud.png') })
   } finally {
     await browser.close()
     server.close()

@@ -132,6 +132,9 @@
     dataDir: '',
     settingsTab: 'dir',
     saving: false,
+    scoreMode: 'manual',
+    scoreDraft: null,
+    voiceText: '',
   }
 
   /* ---------------- 小工具 ---------------- */
@@ -253,10 +256,11 @@
       inr ? ('INR ' + inr.value + ' (' + fmtDate(inr.date) + ')') : null,
       bun ? ('BUN ' + bun.value + ' ' + (bun.unit || 'mmol/L') + ' (' + fmtDate(bun.date) + ')') : null,
     ].filter(Boolean).join(' · ') || '暂无近期化验记录'
-    var gi = gbsInputs(), gs = gbsScore(gi)
-    var gbsSummary = gs.total != null
-      ? ('GBS 算术对照：' + gs.total + ' 分（8/8 项已记录：BUN ' + gi.bun + '(+' + gs.parts.bun + ') · Hb ' + gi.hb + '(+' + gs.parts.hb + ') · SBP ' + gi.sbp + '(+' + gs.parts.sbp + ') · HR ' + gi.hr + '(+' + gs.parts.hr + ')）')
-      : ('GBS 算术对照：暂不合计（已填 ' + gs.filledCount + '/8 项，待补：' + gs.missing.join(' / ') + '）')
+    var gi = unifiedScoreInputs(), gs = gbsScore(gi), as = aimsScore(gi), rs = rockallScore(gi)
+    var gbsSummary = 'GBS ' + (gs.total != null ? (gs.total + '分') : ('待补' + gs.missing.length + '项'))
+      + ' · AIMS65 ' + (as.total != null ? (as.total + '分') : ('待补' + as.missing.length + '项'))
+      + ' · Rockall ' + (rs.total != null ? (rs.total + '分') : ('临床' + (rs.clinicalTotal != null ? rs.clinicalTotal + '分' : '待补')))
+      + (gs.total != null ? ('（BUN ' + gi.bun + '(+' + gs.parts.bun + ') · Hb ' + gi.hb + '(+' + gs.parts.hb + ') · SBP ' + gi.sbp + '(+' + gs.parts.sbp + ') · HR ' + gi.hr + '(+' + gs.parts.hr + ')）') : '')
     return {
       profileName: p.name || '当前档案',
       background: (p.meta || '') + (d.summary ? ' — ' + d.summary : ''),
@@ -330,7 +334,7 @@
     if (!key || key === state.currentKey) return
     state.currentKey = key
     persistCurrentKey()
-    state.match = null; state.search = null; state.saved = []; state.trialProfile = null
+    state.match = null; state.search = null; state.saved = []; state.trialProfile = null; state.scoreDraft = null
     renderProfile()
     Promise.all([loadRecords(), loadTrialProfile()]).then(function () {
       renderNav()
@@ -538,23 +542,153 @@
       + '<p class="small-note" style="margin-top:6px">纵轴按本条指标全期最小/最大值自适应，不同指标之间不可直接比高低；单点不连线；单位与检测方法以原始报告为准。图中不画治疗条，治疗事件在下方单列。</p>'
   }
 
-  /* ---------------- 评分模型（只做算术对照） ---------------- */
-  function gbsInputs() {
+  /* ---------------- 统一评分模型（GBS / AIMS65 / Rockall 同源算术对照） ---------------- */
+  function latestFieldRecord(field) {
+    var list = sortedRecords().filter(function (r) { return r[field] !== undefined && r[field] !== null && r[field] !== '' })
+    return list[0] || null
+  }
+  function unifiedScoreInputs() {
     var b = latest('bleed')
     var bun = latestLab(/尿素氮|BUN/i)
     var hb = latestLab(/血红蛋白|(^|\W)Hb($|\W)/i)
-    return {
+    var alb = latestLab(/白蛋白|ALB/i)
+    var inr = latestLab(/INR|国际标准化比值/i)
+    var mentalRec = latestFieldRecord('mentalAltered')
+    var comorbRec = latestFieldRecord('comorbidityTier')
+    var diagRec = latestFieldRecord('endoscopyDiag')
+    var stigRec = latestFieldRecord('endoscopyStigmata')
+    var base = {
       bun: bun ? Number(bun.value) : null,
       hb: hb ? Number(hb.value) : null,
-      sbp: b && b.vitals ? b.vitals.sbp : null,
-      hr: b && b.vitals ? b.vitals.hr : null,
+      alb: alb ? Number(alb.value) : null,
+      inr: inr ? Number(inr.value) : null,
+      sbp: b && b.vitals && b.vitals.sbp != null ? Number(b.vitals.sbp) : null,
+      hr: b && b.vitals && b.vitals.hr != null ? Number(b.vitals.hr) : null,
       melena: b ? (b.observed || []).indexOf('黑便') >= 0 : null,
       syncope: b ? (b.observed || []).some(function (s) { return s.indexOf('头晕') >= 0 || s.indexOf('晕厥') >= 0 }) : null,
       liver: state.trialProfile && state.trialProfile.liverDisease != null ? state.trialProfile.liverDisease : null,
       cardiac: state.trialProfile && state.trialProfile.heartFailure != null ? state.trialProfile.heartFailure : null,
-      date: b ? b.date : (hb ? hb.date : null),
+      mentalAltered: mentalRec ? !!mentalRec.mentalAltered : null,
+      comorbidityTier: comorbRec ? comorbRec.comorbidityTier : ((state.trialProfile && state.trialProfile.liverDisease) ? 'major' : ((state.trialProfile && state.trialProfile.heartFailure) ? 'cardiac_other' : null)),
+      endoscopyDiag: diagRec ? diagRec.endoscopyDiag : null,
+      endoscopyStigmata: stigRec ? stigRec.endoscopyStigmata : null,
+      date: b ? b.date : (hb ? hb.date : new Date().toISOString().slice(0, 10)),
       sex: state.trialProfile && state.trialProfile.sex ? state.trialProfile.sex : null,
+      age: state.trialProfile && state.trialProfile.age != null ? Number(state.trialProfile.age) : null,
     }
+    if (state.scoreDraft) {
+      Object.keys(state.scoreDraft).forEach(function (k) {
+        if (state.scoreDraft[k] !== undefined) base[k] = state.scoreDraft[k]
+      })
+    }
+    return base
+  }
+  function gbsInputs() { return unifiedScoreInputs() }
+  function aimsInputs() {
+    var u = unifiedScoreInputs()
+    return { albumin: u.alb, inr: u.inr, mental: u.mentalAltered, sbp: u.sbp, age: u.age }
+  }
+  function aimsScore(input) {
+    var missing = []
+    if (input.alb == null) missing.push('白蛋白')
+    if (input.inr == null) missing.push('INR')
+    if (input.mentalAltered == null) missing.push('意识状态')
+    if (input.sbp == null) missing.push('收缩压')
+    if (input.age == null) missing.push('年龄')
+    var parts = {
+      alb: input.alb == null ? null : (input.alb < 30 ? 1 : 0),
+      inr: input.inr == null ? null : (input.inr > 1.5 ? 1 : 0),
+      mental: input.mentalAltered == null ? null : (input.mentalAltered ? 1 : 0),
+      sbp: input.sbp == null ? null : (input.sbp < 90 ? 1 : 0),
+      age: input.age == null ? null : (input.age > 65 ? 1 : 0),
+    }
+    if (missing.length) return { total: null, missing: missing, parts: parts }
+    return { total: parts.alb + parts.inr + parts.mental + parts.sbp + parts.age, missing: [], parts: parts }
+  }
+  function rockallScore(input) {
+    var clinMissing = [], fullMissing = []
+    if (input.age == null) { clinMissing.push('年龄'); fullMissing.push('年龄') }
+    if (input.sbp == null || input.hr == null) { clinMissing.push('休克(SBP/HR)'); fullMissing.push('休克(SBP/HR)') }
+    if (!input.comorbidityTier) { clinMissing.push('合并症'); fullMissing.push('合并症') }
+    if (!input.endoscopyDiag) fullMissing.push('内镜诊断')
+    if (!input.endoscopyStigmata) fullMissing.push('内镜出血征象')
+    var ageScore = input.age == null ? null : (input.age < 60 ? 0 : input.age < 80 ? 1 : 2)
+    var shockScore = (input.sbp == null || input.hr == null) ? null : (input.sbp < 100 ? 2 : input.hr >= 100 ? 1 : 0)
+    var comorbScore = !input.comorbidityTier ? null : (input.comorbidityTier === 'major' ? 3 : input.comorbidityTier === 'cardiac_other' ? 2 : 0)
+    var diagScore = !input.endoscopyDiag ? null : (input.endoscopyDiag === 'malignancy' ? 2 : input.endoscopyDiag === 'ulcer_varices_other' ? 1 : 0)
+    var stigScore = !input.endoscopyStigmata ? null : (input.endoscopyStigmata === 'blood_active_clot' ? 2 : 0)
+    var parts = { age: ageScore, shock: shockScore, comorb: comorbScore, diag: diagScore, stigmata: stigScore }
+    var clinicalTotal = clinMissing.length ? null : (ageScore + shockScore + comorbScore)
+    var total = fullMissing.length ? null : (clinicalTotal + diagScore + stigScore)
+    return { total: total, clinicalTotal: clinicalTotal, missing: fullMissing, clinMissing: clinMissing, parts: parts }
+  }
+  function parseVoiceScoreText(text) {
+    var s = String(text || '').trim()
+    var patch = {}
+    function num(re) { var m = s.match(re); return m ? Number(m[1]) : undefined }
+    var age = num(/(\d{1,3})\s*岁/); if (age !== undefined && age <= 120) patch.age = age
+    if (/女/.test(s)) patch.sex = 'female'; else if (/男/.test(s)) patch.sex = 'male'
+    var hb = num(/(?:血红蛋白|Hb)[^\d]{0,8}(\d+(?:\.\d+)?)/i); if (hb !== undefined) patch.hb = hb
+    var bun = num(/(?:尿素氮|BUN)[^\d]{0,8}(\d+(?:\.\d+)?)/i); if (bun !== undefined) patch.bun = bun
+    var alb = num(/(?:白蛋白|ALB)[^\d]{0,8}(\d+(?:\.\d+)?)/i); if (alb !== undefined) patch.alb = alb
+    var inr = num(/(?:INR|国际标准化比值)[^\d]{0,8}(\d+(?:\.\d+)?)/i); if (inr !== undefined) patch.inr = inr
+    var sbp = num(/(?:收缩压|高压|SBP)[^\d]{0,8}(\d{2,3})/i); if (sbp !== undefined) patch.sbp = sbp
+    var hr = num(/(?:脉搏|心率|HR)[^\d]{0,8}(\d{2,3})/i); if (hr !== undefined) patch.hr = hr
+    if (/无黑便|没有黑便|黑便[-—无]/.test(s)) patch.melena = false; else if (/黑便|柏油便/.test(s)) patch.melena = true
+    if (/无晕厥|未晕厥|没有头晕/.test(s)) patch.syncope = false; else if (/晕厥|头晕|眼前发黑/.test(s)) patch.syncope = true
+    if (/神志清|意识清|清醒/.test(s)) patch.mentalAltered = false; else if (/意识改变|嗜睡|昏迷|意识模糊/.test(s)) patch.mentalAltered = true
+    if (/无肝病|无肝硬化/.test(s)) patch.liver = false; else if (/肝硬化|肝病|肝衰/.test(s)) patch.liver = true
+    if (/无心衰/.test(s)) patch.cardiac = false; else if (/心衰|心力衰竭/.test(s)) patch.cardiac = true
+    if (/肝衰|肾衰|肿瘤播散|转移/.test(s)) patch.comorbidityTier = 'major'
+    else if (/心衰|冠心病|房颤/.test(s)) patch.comorbidityTier = 'cardiac_other'
+    else if (/无合并症|无基础病|既往体健/.test(s)) patch.comorbidityTier = 'none'
+    if (/胃癌|恶性肿瘤|肿瘤/.test(s) && /胃镜|内镜/.test(s)) patch.endoscopyDiag = 'malignancy'
+    else if (/溃疡|静脉曲张|糜烂|胃镜/.test(s)) patch.endoscopyDiag = 'ulcer_varices_other'
+    else if (/撕裂|无病变|未见明显出血/.test(s)) patch.endoscopyDiag = 'none_mw'
+    if (/活动性出血|喷血|渗血|裸露血管|血凝块|积血/.test(s)) patch.endoscopyStigmata = 'blood_active_clot'
+    else if (/无出血征象|无活动性出血|仅黑斑|基底洁净/.test(s)) patch.endoscopyStigmata = 'none_darkspot'
+    return patch
+  }
+  function saveScoreInputsToDb(u, sourceTag) {
+    var today = new Date().toISOString().slice(0, 10)
+    var nowIso = new Date().toISOString()
+    var tag = sourceTag || '评分快速录入'
+    var added = []
+    function mkId(k, suffix) { return k + '-' + Date.now() + '-' + suffix + '-' + Math.random().toString(36).slice(2, 5) }
+    if (u.hb != null) added.push({ id: mkId('lab', 'hb'), kind: 'lab', date: today, item: '血红蛋白（Hb）', value: String(u.hb), unit: 'g/L', note: tag, recordedBy: '本人', sourceNote: tag, createdAt: nowIso })
+    if (u.bun != null) added.push({ id: mkId('lab', 'bun'), kind: 'lab', date: today, item: '尿素氮（BUN）', value: String(u.bun), unit: 'mmol/L', note: tag, recordedBy: '本人', sourceNote: tag, createdAt: nowIso })
+    if (u.alb != null) added.push({ id: mkId('lab', 'alb'), kind: 'lab', date: today, item: '白蛋白（ALB）', value: String(u.alb), unit: 'g/L', note: tag, recordedBy: '本人', sourceNote: tag, createdAt: nowIso })
+    if (u.inr != null) added.push({ id: mkId('lab', 'inr'), kind: 'lab', date: today, item: '凝血酶原时间国际标准化比值（INR）', value: String(u.inr), unit: '', note: tag, recordedBy: '本人', sourceNote: tag, createdAt: nowIso })
+    var obs = []
+    if (u.melena) obs.push('黑便')
+    if (u.syncope) obs.push('头晕或晕厥')
+    if (!obs.length) obs.push('无明显表现')
+    added.push({
+      id: mkId('bleed', 'sc'), kind: 'bleed', date: today, when: '急诊/复查评估', observed: obs,
+      vitals: { sbp: u.sbp, hr: u.hr },
+      mentalAltered: u.mentalAltered, comorbidityTier: u.comorbidityTier,
+      note: tag + '同步更新生命体征与临床要素', recordedBy: '本人', sourceNote: tag, createdAt: nowIso,
+    })
+    if (u.endoscopyDiag || u.endoscopyStigmata) {
+      added.push({
+        id: mkId('report', 'sc'), kind: 'report', date: today,
+        name: '胃镜评估记录（' + tag + '）',
+        endoscopyDiag: u.endoscopyDiag, endoscopyStigmata: u.endoscopyStigmata,
+        note: tag + '录入内镜要素', recordedBy: '本人', sourceNote: tag, createdAt: nowIso,
+      })
+    }
+    state.trialProfile = Object.assign({}, state.trialProfile || {}, {
+      age: u.age, sex: u.sex, liverDisease: u.liver, heartFailure: u.cardiac,
+    })
+    var nextRecords = state.records.concat(added)
+    var p = currentProfile()
+    var saveTp = (API_READY && p && !p.isDemo)
+      ? apiJson('/trial-profile?profileKey=' + encodeURIComponent(p.profileKey), 'PUT', state.trialProfile).catch(function () {})
+      : Promise.resolve()
+    return Promise.all([persistRecords(nextRecords, '已写入 SQLite 并刷新三套评分'), saveTp]).then(function () {
+      state.scoreDraft = null
+      renderPage()
+    })
   }
   function gbsScore(input) {
     var missing = []
@@ -592,18 +726,7 @@
       parts: parts,
     }
   }
-  function aimsInputs() {
-    var alb = latestLab(/白蛋白|ALB/i)
-    var inr = latestLab(/INR|国际标准化比值/i)
-    var v = vitalsLatest()
-    return {
-      albumin: alb ? Number(alb.value) : null,
-      inr: inr ? Number(inr.value) : null,
-      mental: null,
-      sbp: v ? v.sbp : null,
-      age: state.trialProfile ? state.trialProfile.age : null,
-    }
-  }
+  function aimsScoreCompat() { return aimsScore(unifiedScoreInputs()) }
 
   /* ---------------- 专科中心与来源（公开资料整理，非排序） ---------------- */
   var CENTERS = [
@@ -719,10 +842,10 @@
       ? pl.hospitalCapabilities.map(function (c) { return '<span class="badge teal">' + esc(c) + '</span>' }).join('')
       : '<span class="badge amber">尚未核对急诊救治能力</span>'
 
-    var giDash = gbsInputs(), gsDash = gbsScore(giDash)
-    var gbsTag = gsDash.total != null
-      ? ('<span class="badge coral">GBS 算术对照 ' + gsDash.total + ' 分（8/8 项）</span>')
-      : ('<span class="badge amber">GBS 待补 ' + gsDash.missing.length + ' 项（已填 ' + gsDash.filledCount + '/8）</span>')
+    var giDash = unifiedScoreInputs(), gsDash = gbsScore(giDash), asDash = aimsScore(giDash), rsDash = rockallScore(giDash)
+    var gbsTag = '<span class="badge coral">GBS ' + (gsDash.total != null ? gsDash.total + '分' : ('待补' + gsDash.missing.length + '项'))
+      + ' · AIMS65 ' + (asDash.total != null ? asDash.total + '分' : ('待补' + asDash.missing.length + '项'))
+      + ' · Rockall ' + (rsDash.total != null ? rsDash.total + '分' : ('待补' + rsDash.missing.length + '项')) + '</span>'
 
     return pageHead('看板', '急症五步闭环：预防 → 识别 → 提前备院与医生接手 → 就诊处置 → 恢复期监控。',
       '<button class="btn-danger" type="button" data-action="er-handoff-modal">🚑 急诊医生接手卡</button><button class="btn-primary" type="button" data-goto="monitor/today">记录一次</button><button class="btn-ghost" type="button" data-goto="emergency/handoff">带摘要就诊</button>')
@@ -1050,50 +1173,42 @@
         + renderFlipMetricSection()
         + renderOneMapSection(treats)
     } else if (sub === 'score') {
-      var gi = gbsInputs(), gs = gbsScore(gi)
-      var ai = aimsInputs()
-      var aimsMissing = []
-      if (ai.albumin == null) aimsMissing.push('白蛋白')
-      if (ai.inr == null) aimsMissing.push('INR')
-      if (ai.mental == null) aimsMissing.push('意识状态')
-      if (ai.sbp == null) aimsMissing.push('收缩压')
-      if (ai.age == null) aimsMissing.push('年龄')
-      body = '<div class="alert info row between"><span>评分是医生在急诊/内镜前后使用的工具。本台只按你已经记录下来的字段做<strong>算术对照</strong>，不输出风险结论，也不替代医生判断；字段不全时宁可显示待补，不按 0 计。</span>'
+      var u = unifiedScoreInputs()
+      var mode = state.scoreMode || 'manual'
+      var modeTabs = '<div class="score-mode-tabs">'
+        + '<button class="chip" type="button" data-action="score-mode-manual" style="' + (mode === 'manual' ? 'background:var(--teal-soft);border-color:#a9cec0;color:var(--teal-deep);font-weight:700' : '') + '">⌨️ 手工快速输入（实时算分）</button>'
+        + '<button class="chip" type="button" data-action="score-mode-voice" style="' + (mode === 'voice' ? 'background:var(--teal-soft);border-color:#a9cec0;color:var(--teal-deep);font-weight:700' : '') + '">🎙️ 语音 / 一句话急诊后录入（写库）</button>'
+        + '<span class="score-live-badge">' + (state.scoreDraft ? '⚡ 实时试算中（未保存）' : '✓ 已同步本机档案/SQLite') + '</span></div>'
+      var voicePane = '<div class="voice-box">'
+        + '<div class="field"><label for="voiceScoreInput">急诊后口述 / 粘贴一句话（支持语音转文字直接填入）</label>'
+        + '<textarea id="voiceScoreInput" placeholder="例如：74岁女，收缩压98，脉搏106，血红蛋白88，尿素氮11.4，白蛋白29，INR 1.6，黑便，无晕厥，神志清，无肝病无心衰，胃镜见食管胃底静脉曲张伴活动性出血">' + esc(state.voiceText || '') + '</textarea></div>'
+        + '<div class="form-actions"><button class="btn-primary" type="button" data-action="score-voice-apply">🎙️ 解析并写入 SQLite & 更新三套评分</button>'
+        + '<button class="btn-ghost" type="button" data-action="score-voice-sample">填入急诊口述示例</button></div>'
+        + '<p class="small-note" style="margin-top:6px">解析后自动生成化验/出血/报告记录写入本机 SQLite，并同步更新 GBS、AIMS65、Rockall 与 30 秒急诊接手卡。</p></div>'
+      var manualPane = '<div class="score-quick-grid">'
+        + '<div class="field"><label for="sf-age">年龄（岁）</label><input id="sf-age" data-score-field="age" inputmode="numeric" value="' + (u.age == null ? '' : esc(u.age)) + '"></div>'
+        + '<div class="field"><label for="sf-sex">性别</label><select id="sf-sex" data-score-field="sex"><option value="">未填</option><option value="female"' + (u.sex === 'female' ? ' selected' : '') + '>女</option><option value="male"' + (u.sex === 'male' ? ' selected' : '') + '>男</option></select></div>'
+        + '<div class="field"><label for="sf-hb">血红蛋白 Hb (g/L)</label><input id="sf-hb" data-score-field="hb" inputmode="decimal" value="' + (u.hb == null ? '' : esc(u.hb)) + '"></div>'
+        + '<div class="field"><label for="sf-bun">尿素氮 BUN (mmol/L)</label><input id="sf-bun" data-score-field="bun" inputmode="decimal" value="' + (u.bun == null ? '' : esc(u.bun)) + '"></div>'
+        + '<div class="field"><label for="sf-alb">白蛋白 ALB (g/L)</label><input id="sf-alb" data-score-field="alb" inputmode="decimal" value="' + (u.alb == null ? '' : esc(u.alb)) + '"></div>'
+        + '<div class="field"><label for="sf-inr">凝血 INR</label><input id="sf-inr" data-score-field="inr" inputmode="decimal" value="' + (u.inr == null ? '' : esc(u.inr)) + '"></div>'
+        + '<div class="field"><label for="sf-sbp">收缩压 SBP (mmHg)</label><input id="sf-sbp" data-score-field="sbp" inputmode="numeric" value="' + (u.sbp == null ? '' : esc(u.sbp)) + '"></div>'
+        + '<div class="field"><label for="sf-hr">脉搏 HR (次/分)</label><input id="sf-hr" data-score-field="hr" inputmode="numeric" value="' + (u.hr == null ? '' : esc(u.hr)) + '"></div>'
+        + '<div class="field"><label for="sf-melena">黑便</label><select id="sf-melena" data-score-field="melena"><option value="">未填</option><option value="true"' + (u.melena === true ? ' selected' : '') + '>有</option><option value="false"' + (u.melena === false ? ' selected' : '') + '>无</option></select></div>'
+        + '<div class="field"><label for="sf-syncope">晕厥</label><select id="sf-syncope" data-score-field="syncope"><option value="">未填</option><option value="true"' + (u.syncope === true ? ' selected' : '') + '>有</option><option value="false"' + (u.syncope === false ? ' selected' : '') + '>无</option></select></div>'
+        + '<div class="field"><label for="sf-mental">意识状态改变</label><select id="sf-mental" data-score-field="mentalAltered"><option value="">未填</option><option value="false"' + (u.mentalAltered === false ? ' selected' : '') + '>清醒（未改变）</option><option value="true"' + (u.mentalAltered === true ? ' selected' : '') + '>意识改变</option></select></div>'
+        + '<div class="field"><label for="sf-comorb">合并症（肝/心/肾/肿瘤）</label><select id="sf-comorb" data-score-field="comorbidityTier"><option value="">未填</option><option value="none"' + (u.comorbidityTier === 'none' ? ' selected' : '') + '>无主要合并症 (+0)</option><option value="cardiac_other"' + (u.comorbidityTier === 'cardiac_other' ? ' selected' : '') + '>心衰/冠心病等 (+2)</option><option value="major"' + (u.comorbidityTier === 'major' ? ' selected' : '') + '>肝衰/肾衰/肿瘤播散 (+3)</option></select></div>'
+        + '<div class="field"><label for="sf-diag">内镜诊断（Rockall）</label><select id="sf-diag" data-score-field="endoscopyDiag"><option value="">未填</option><option value="none_mw"' + (u.endoscopyDiag === 'none_mw' ? ' selected' : '') + '>无病变 / MW 撕裂 (+0)</option><option value="ulcer_varices_other"' + (u.endoscopyDiag === 'ulcer_varices_other' ? ' selected' : '') + '>溃疡 / 静脉曲张等 (+1)</option><option value="malignancy"' + (u.endoscopyDiag === 'malignancy' ? ' selected' : '') + '>上消化道恶性肿瘤 (+2)</option></select></div>'
+        + '<div class="field"><label for="sf-stig">内镜出血征象（Rockall）</label><select id="sf-stig" data-score-field="endoscopyStigmata"><option value="">未填</option><option value="none_darkspot"' + (u.endoscopyStigmata === 'none_darkspot' ? ' selected' : '') + '>无或仅黑斑 (+0)</option><option value="blood_active_clot"' + (u.endoscopyStigmata === 'blood_active_clot' ? ' selected' : '') + '>积血/活动性出血/血凝块 (+2)</option></select></div>'
+        + '</div><div class="form-actions"><button class="btn-primary" type="button" data-action="score-manual-save">💾 保存至本机 SQLite 并更新评分</button>'
+        + '<button class="btn-ghost" type="button" data-action="score-manual-reset">恢复档案已存值</button>'
+        + '<span class="result-line">修改上方任意字段，下方三套评分即时重算；点击保存后写入 SQLite。</span></div>'
+      body = '<div class="alert info row between"><span>三套评分共用同一组已记录字段做<strong>算术对照</strong>，不输出风险结论，也不替代医生判断；字段不全时诚实显示待补，不按 0 计。</span>'
         + '<button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">带入 30 秒接手卡</button></div>'
-        + '<div class="grid three" style="margin-top:14px">'
-        + scoreCard('Glasgow-Blatchford（GBS）', '急诊内镜前常用：按已记录字段逐项算术对照（医生工具）', [
-          ['尿素氮', gi.bun == null ? null : gi.bun + ' mmol/L (+' + gs.parts.bun + ')'],
-          ['血红蛋白', gi.hb == null ? null : gi.hb + ' g/L (+' + gs.parts.hb + ')'],
-          ['收缩压', gi.sbp == null ? null : gi.sbp + ' mmHg (+' + gs.parts.sbp + ')'],
-          ['脉搏', gi.hr == null ? null : gi.hr + ' 次/分 (+' + gs.parts.hr + ')'],
-          ['黑便', gi.melena == null ? null : (gi.melena ? '有记录 (+1)' : '无记录 (+0)')],
-          ['晕厥', gi.syncope == null ? null : (gi.syncope ? '有记录 (+2)' : '无记录 (+0)')],
-          ['肝病', gi.liver == null ? null : (gi.liver ? '有 (+2)' : '无 (+0)')],
-          ['心衰', gi.cardiac == null ? null : (gi.cardiac ? '有 (+2)' : '无 (+0)')],
-        ], gs.total, gs.missing, '按最近一次出血记录（' + fmtDate(gi.date) + '）与化验的字段对照；阈值与用途见来源。')
-        + scoreCard('AIMS65', '急诊常用：识别高风险患者（医生工具）', [
-          ['白蛋白 < 30 g/L', ai.albumin == null ? null : ai.albumin + ' g/L'], ['INR > 1.5', ai.inr == null ? null : ai.inr],
-          ['意识状态改变', null], ['收缩压 < 90 mmHg', ai.sbp == null ? null : ai.sbp + ' mmHg'], ['年龄 > 65 岁', ai.age == null ? null : ai.age + ' 岁'],
-        ], null, aimsMissing, '本台不合计：缺少 ' + aimsMissing.join(' / '))
-        + scoreCard('Rockall', '内镜后评分：需要内镜诊断与出血征象（医生工具）', [
-          ['年龄', state.trialProfile && state.trialProfile.age != null ? state.trialProfile.age + ' 岁' : null],
-          ['休克', null], ['合并症', null], ['内镜诊断', null], ['内镜出血征象', null],
-        ], null, ['休克', '合并症', '内镜诊断', '内镜出血征象'], '本台不合计：需要胃镜报告原文，不根据印象填写')
-        + '</div>'
-        + '<section class="section"><div class="section-head"><h2>评分变量对照</h2><p>把「医生可能会问的字段」和「你已经记录的字段」放在一起。</p></div>'
-        + '<div class="card flush"><table class="data-table"><thead><tr><th>变量</th><th>GBS</th><th>AIMS65</th><th>本档案记录</th></tr></thead><tbody>'
-        + [['年龄', '—', '> 65 岁', state.trialProfile && state.trialProfile.age != null ? state.trialProfile.age + ' 岁' : '未登记'],
-          ['收缩压', '分档计分', '< 90 mmHg', gi.sbp != null ? gi.sbp + ' mmHg' : '未登记'],
-          ['脉搏', '分档计分', '—', gi.hr != null ? gi.hr + ' 次/分' : '未登记'],
-          ['血红蛋白', '分档计分', '—', gi.hb != null ? gi.hb + ' g/L' : '未登记'],
-          ['尿素氮', '分档计分', '—', gi.bun != null ? gi.bun + ' mmol/L' : '未登记'],
-          ['白蛋白', '—', '< 30 g/L', ai.albumin != null ? ai.albumin + ' g/L' : '未登记'],
-          ['INR', '—', '> 1.5', ai.inr != null ? ai.inr : '未登记'],
-          ['黑便 / 晕厥', '各计分', '—', [gi.melena ? '黑便' : '', gi.syncope ? '晕厥' : ''].filter(Boolean).join('、') || '未登记']].map(function (r) {
-          return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + esc(r[3]) + '</td></tr>'
-        }).join('') + '</tbody></table></div>'
-        + '<p class="small-note" style="margin-top:8px">「未登记」不是「正常」；本台不会把没记录的字段当作 0 分。</p></section>'
-        + sourceLine('来源：Glasgow-Blatchford 评分（Blatchford 等，Lancet 2000）与 AIMS65（Saltzman 等，Gastrointest Endosc 2011）的公开描述；中文应用口径待临床审阅。')
+        + '<section class="score-input-panel"><div class="card-head"><div><h3>急诊后统一数据录入与实时算分</h3><p>支持语音/自然语言一句话解析入库，或手工快速输入实时重算 GBS · AIMS65 · Rockall。</p></div></div>'
+        + modeTabs + (mode === 'voice' ? voicePane : manualPane) + '</section>'
+        + '<div id="scoreLiveArea">' + renderScoreLiveArea(u) + '</div>'
+        + sourceLine('来源：Glasgow-Blatchford 评分（Blatchford 等，Lancet 2000）、AIMS65（Saltzman 等，Gastrointest Endosc 2011）与 Rockall 评分（Gut 1996）公开文献口径；中文应用待临床审阅。')
     } else {
       var reports = state.records.filter(function (r) { return r.kind === 'report' }).sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')) })
       body = '<section class="card flush"><table class="data-table"><thead><tr><th>日期</th><th>报告</th><th>记录内容（只抄名称/日期）</th><th>原文状态</th></tr></thead><tbody>'
@@ -1245,13 +1360,58 @@
       }).join('') + '</div></div></section>'
   }
 
-  function scoreCard(title, desc, vars, total, missing, note) {
+  function renderScoreLiveArea(u) {
+    var gs = gbsScore(u), as = aimsScore(u), rs = rockallScore(u)
+    var diagMap = { none_mw: '无病变/MW撕裂', ulcer_varices_other: '溃疡/静脉曲张等', malignancy: '恶性肿瘤' }
+    var stigMap = { none_darkspot: '无/仅黑斑', blood_active_clot: '积血/活动出血/血凝块' }
+    var comorbMap = { none: '无主要合并症', cardiac_other: '心衰/冠心病等', major: '肝衰/肾衰/肿瘤播散' }
+    var shockLabel = (u.sbp == null || u.hr == null) ? null : (u.sbp < 100 ? ('SBP ' + u.sbp + ' <100 (+2)') : (u.hr >= 100 ? ('HR ' + u.hr + ' ≥100 (+1)') : ('无休克 (+0)')))
+    return '<div class="grid three" style="margin-top:14px">'
+      + scoreCard('Glasgow-Blatchford（GBS）', '急诊内镜前常用（0–23）：8 项同源算术对照', [
+        ['尿素氮', u.bun == null ? null : u.bun + ' mmol/L (+' + gs.parts.bun + ')'],
+        ['血红蛋白', u.hb == null ? null : u.hb + ' g/L (+' + gs.parts.hb + ')'],
+        ['收缩压', u.sbp == null ? null : u.sbp + ' mmHg (+' + gs.parts.sbp + ')'],
+        ['脉搏', u.hr == null ? null : u.hr + ' 次/分 (+' + gs.parts.hr + ')'],
+        ['黑便', u.melena == null ? null : (u.melena ? '有 (+1)' : '无 (+0)')],
+        ['晕厥', u.syncope == null ? null : (u.syncope ? '有 (+2)' : '无 (+0)')],
+        ['肝病', u.liver == null ? null : (u.liver ? '有 (+2)' : '无 (+0)')],
+        ['心衰', u.cardiac == null ? null : (u.cardiac ? '有 (+2)' : '无 (+0)')],
+      ], gs.total, gs.missing, '按统一输入字段算术对照；阈值与用途见来源。', 'GBS ≥ 1 时医生通常会进一步评估；本台只做算术对照。')
+      + scoreCard('AIMS65', '急诊高危识别（0–5）：5 项同源算术对照', [
+        ['白蛋白 < 30 g/L', u.alb == null ? null : u.alb + ' g/L (+' + as.parts.alb + ')'],
+        ['INR > 1.5', u.inr == null ? null : u.inr + ' (+' + as.parts.inr + ')'],
+        ['意识状态改变', u.mentalAltered == null ? null : (u.mentalAltered ? '改变 (+1)' : '清醒 (+0)')],
+        ['收缩压 < 90 mmHg', u.sbp == null ? null : u.sbp + ' mmHg (+' + as.parts.sbp + ')'],
+        ['年龄 > 65 岁', u.age == null ? null : u.age + ' 岁 (+' + as.parts.age + ')'],
+      ], as.total, as.missing, '5 项统一数据源对照（每项 1 分）；不输出处置结论。', 'AIMS65 为 5 项算术合计（0–5 分），供急诊医生参考。')
+      + scoreCard('Rockall', '内镜前后评分（0–11）：临床 ' + (rs.clinicalTotal != null ? rs.clinicalTotal + '分' : '待补') + ' · 完整算术对照', [
+        ['年龄', u.age == null ? null : u.age + ' 岁 (+' + rs.parts.age + ')'],
+        ['休克状况', shockLabel],
+        ['合并症', !u.comorbidityTier ? null : (comorbMap[u.comorbidityTier] + ' (+' + rs.parts.comorb + ')')],
+        ['内镜诊断', !u.endoscopyDiag ? null : (diagMap[u.endoscopyDiag] + ' (+' + rs.parts.diag + ')')],
+        ['内镜出血征象', !u.endoscopyStigmata ? null : (stigMap[u.endoscopyStigmata] + ' (+' + rs.parts.stigmata + ')')],
+      ], rs.total, rs.missing, '内镜前临床 3 项 + 内镜后 2 项；缺内镜报告时仅作字段展示。', '完整 Rockall 含内镜前后共 5 项（0–11 分），仅作记录对照。')
+      + '</div>'
+      + '<section class="section"><div class="section-head"><h2>三套评分共享变量实时对照表</h2><p>同一份记录同步驱动 GBS · AIMS65 · Rockall。</p></div>'
+      + '<div class="card flush"><table class="data-table"><thead><tr><th>变量</th><th>GBS</th><th>AIMS65</th><th>Rockall</th><th>当前输入值</th></tr></thead><tbody>'
+      + [['年龄', '—', '> 65 岁 (+1)', '<60/60-79/≥80', u.age != null ? u.age + ' 岁' : '未登记'],
+        ['收缩压 / 脉搏', '分档计分', 'SBP < 90 (+1)', '休克分档', (u.sbp != null ? u.sbp + ' mmHg' : '—') + ' / ' + (u.hr != null ? u.hr + ' 次/分' : '—')],
+        ['血红蛋白 / 尿素氮', '分档计分', '—', '—', (u.hb != null ? u.hb + ' g/L' : '—') + ' / ' + (u.bun != null ? u.bun + ' mmol/L' : '—')],
+        ['白蛋白 / INR', '—', 'ALB<30 / INR>1.5', '—', (u.alb != null ? u.alb + ' g/L' : '—') + ' / ' + (u.inr != null ? u.inr : '—')],
+        ['黑便 / 晕厥 / 意识', '黑便+1 / 晕厥+2', '意识改变+1', '—', [u.melena ? '黑便' : '', u.syncope ? '晕厥' : '', u.mentalAltered === true ? '意识改变' : (u.mentalAltered === false ? '神志清' : '')].filter(Boolean).join('、') || '未登记'],
+        ['合并症 / 内镜要素', '肝病+2 / 心衰+2', '—', '合并症+诊断+征象', [u.comorbidityTier ? comorbMap[u.comorbidityTier] : '', u.endoscopyDiag ? diagMap[u.endoscopyDiag] : '', u.endoscopyStigmata ? stigMap[u.endoscopyStigmata] : ''].filter(Boolean).join(' · ') || '未登记']].map(function (r) {
+        return '<tr><td>' + r[0] + '</td><td>' + r[1] + '</td><td>' + r[2] + '</td><td>' + r[3] + '</td><td>' + esc(r[4]) + '</td></tr>'
+      }).join('') + '</tbody></table></div>'
+      + '<p class="small-note" style="margin-top:8px">「未登记」不是「正常」；本台不会把没记录的字段当作 0 分。</p></section>'
+  }
+
+  function scoreCard(title, desc, vars, total, missing, note, footerTip) {
     var rows = vars.map(function (v) {
       var missingOne = v[1] == null
       return '<div class="score-var ' + (missingOne ? 'missing' : '') + '"><span>' + esc(v[0]) + '</span><b>' + (missingOne ? '待补' : esc(v[1])) + '</b></div>'
     }).join('')
     var value = total == null ? '<div class="score-value" style="font-size:16px;color:var(--amber)">暂不合计</div><p class="small-note">待补：' + esc((missing || []).join(' / ')) + '</p>'
-      : '<div class="score-value">' + total + ' <small>算术对照</small></div><p class="small-note">GBS ≥ 1 时医生通常会进一步评估（来源见页脚）；本台不据此给处置。</p>'
+      : '<div class="score-value">' + total + ' <small>算术对照</small></div><p class="small-note">' + esc(footerTip || '仅作已记录字段的算术对照。') + '</p>'
     return '<section class="card score-card"><div class="score-top"><div><h3>' + esc(title) + '</h3><p class="small-note">' + esc(desc) + '</p></div></div>'
       + value + '<div class="score-vars">' + rows + '</div>' + sourceLine(esc(note)) + '</section>'
   }
@@ -1760,8 +1920,15 @@
       }
       if (e.target.id === 'trialProfileForm') { saveTrialProfile(e); return }
     })
+    document.addEventListener('input', function (e) {
+      if (e.target.id === 'voiceScoreInput') { state.voiceText = e.target.value; return }
+      var sf = e.target.getAttribute && e.target.getAttribute('data-score-field')
+      if (sf) applyLiveScoreField(sf, e.target.value)
+    })
     document.addEventListener('change', function (e) {
       if (e.target.id === 'kindFilter') { state.kindFilter = e.target.value; renderPage(); return }
+      var sf = e.target.getAttribute && e.target.getAttribute('data-score-field')
+      if (sf) { applyLiveScoreField(sf, e.target.value); return }
       if (e.target.getAttribute && e.target.getAttribute('data-check') != null) {
         var idx = e.target.getAttribute('data-check')
         try { localStorage.setItem('gib.check.' + state.currentKey + '.' + idx, e.target.checked ? '1' : '0') } catch (err) { /* 隐私模式 */ }
@@ -1787,7 +1954,48 @@
     }
   }
 
+  function applyLiveScoreField(field, raw) {
+    if (!state.scoreDraft) state.scoreDraft = {}
+    if (['age', 'hb', 'bun', 'alb', 'inr', 'sbp', 'hr'].indexOf(field) >= 0) {
+      state.scoreDraft[field] = raw === '' ? null : (Number.isFinite(Number(raw)) ? Number(raw) : null)
+    } else if (['melena', 'syncope', 'mentalAltered'].indexOf(field) >= 0) {
+      state.scoreDraft[field] = raw === 'true' ? true : (raw === 'false' ? false : null)
+    } else {
+      state.scoreDraft[field] = raw || null
+      if (field === 'comorbidityTier') {
+        state.scoreDraft.liver = raw === 'major' ? true : (raw === 'none' ? false : state.scoreDraft.liver)
+        state.scoreDraft.cardiac = raw === 'cardiac_other' ? true : (raw === 'none' ? false : state.scoreDraft.cardiac)
+      }
+    }
+    var area = $('scoreLiveArea')
+    if (area) area.innerHTML = renderScoreLiveArea(unifiedScoreInputs())
+  }
+
   function handleAction(action) {
+    if (action === 'score-mode-manual') { state.scoreMode = 'manual'; renderPage(); return }
+    if (action === 'score-mode-voice') { state.scoreMode = 'voice'; renderPage(); return }
+    if (action === 'score-voice-sample') {
+      state.voiceText = '74岁女，收缩压96，脉搏108，血红蛋白86，尿素氮12.1，白蛋白28，INR 1.65，黑便，无晕厥，神志清，无肝病无心衰，胃镜见食管胃底静脉曲张伴活动性出血'
+      if ($('voiceScoreInput')) $('voiceScoreInput').value = state.voiceText
+      toast('已填入急诊口述示例')
+      return
+    }
+    if (action === 'score-voice-apply') {
+      var txt = ($('voiceScoreInput') && $('voiceScoreInput').value) || state.voiceText || ''
+      if (!txt.trim()) { toast('请先输入或口述急诊信息'); return }
+      var patch = parseVoiceScoreText(txt)
+      if (!Object.keys(patch).length) { toast('未识别到可解析的数值或临床要素'); return }
+      state.scoreDraft = Object.assign({}, state.scoreDraft || {}, patch)
+      saveScoreInputsToDb(unifiedScoreInputs(), '语音/自然语言急诊录入')
+      return
+    }
+    if (action === 'score-manual-save') {
+      saveScoreInputsToDb(unifiedScoreInputs(), '手工快速录入')
+      return
+    }
+    if (action === 'score-manual-reset') {
+      state.scoreDraft = null; renderPage(); toast('已恢复为档案已存数据'); return
+    }
     if (action === 'profiles') { openProfilesDialog(); return }
     if (action === 'new-profile') { openNewProfileDialog(); return }
     if (action === 'create-profile') { createProfileFromDialog(); return }

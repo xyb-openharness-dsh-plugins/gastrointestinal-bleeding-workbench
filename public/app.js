@@ -253,6 +253,10 @@
       inr ? ('INR ' + inr.value + ' (' + fmtDate(inr.date) + ')') : null,
       bun ? ('BUN ' + bun.value + ' ' + (bun.unit || 'mmol/L') + ' (' + fmtDate(bun.date) + ')') : null,
     ].filter(Boolean).join(' · ') || '暂无近期化验记录'
+    var gi = gbsInputs(), gs = gbsScore(gi)
+    var gbsSummary = gs.total != null
+      ? ('GBS 算术对照：' + gs.total + ' 分（8/8 项已记录：BUN ' + gi.bun + '(+' + gs.parts.bun + ') · Hb ' + gi.hb + '(+' + gs.parts.hb + ') · SBP ' + gi.sbp + '(+' + gs.parts.sbp + ') · HR ' + gi.hr + '(+' + gs.parts.hr + ')）')
+      : ('GBS 算术对照：暂不合计（已填 ' + gs.filledCount + '/8 项，待补：' + gs.missing.join(' / ') + '）')
     return {
       profileName: p.name || '当前档案',
       background: (p.meta || '') + (d.summary ? ' — ' + d.summary : ''),
@@ -266,6 +270,7 @@
       hospital: (pl.hospital || '未填定点医院') + ((pl.hospitalCapabilities || []).length ? ' [' + pl.hospitalCapabilities.join(' / ') + ']' : ''),
       primaryTeam: pl.primaryTeam || '未填主诊团队',
       labs: labs,
+      gbsSummary: gbsSummary,
     }
   }
 
@@ -277,7 +282,7 @@
       + '<div class="er-handoff-box"><h4>① 原发疾病与手术/出血通路背景</h4><p>' + esc(h.background || '未登记') + '</p></div>'
       + '<div class="er-handoff-box"><h4>② 最近一次出血时间、表现与生命体征</h4><p>' + esc(h.latestBleed) + '</p></div>'
       + '<div class="er-handoff-box"><h4>③ 抗栓 / NSAIDs 药物与最后服药时间</h4><p>' + esc(h.meds) + '</p></div>'
-      + '<div class="er-handoff-box"><h4>④ 近期基线化验对照（Hb / PLT / INR / BUN）</h4><p>' + esc(h.labs) + '</p></div>'
+      + '<div class="er-handoff-box"><h4>④ 近期基线化验与 GBS 8 项对照</h4><p>' + esc(h.labs) + '<br><b>' + esc(h.gbsSummary) + '</b></p></div>'
       + '<div class="er-handoff-box full"><h4>⑤ 血型、过敏史与绝对处置红线（医生原话）</h4><p><b>' + esc(h.bloodAndAllergy) + '</b><br>' + esc(h.redline) + '<br><small>主诊团队：' + esc(h.primaryTeam) + '</small></p></div>'
       + '</div>'
   }
@@ -291,6 +296,7 @@
       '② 最近出血与体征：' + h.latestBleed,
       '③ 抗栓/NSAIDs 及最后服药：' + h.meds,
       '④ 近期基线化验：' + h.labs,
+      '   ' + h.gbsSummary,
       '⑤ 血型与过敏：' + h.bloodAndAllergy,
       '   红线与主诊：' + h.redline + ' | 主诊：' + h.primaryTeam,
       '   定点接手医院：' + h.hospital,
@@ -560,15 +566,31 @@
     if (input.syncope == null) missing.push('晕厥')
     if (input.liver == null) missing.push('肝病')
     if (input.cardiac == null) missing.push('心衰')
-    if (missing.length) return { total: null, missing: missing }
-    var bun = input.bun < 6.5 ? 0 : input.bun < 8 ? 2 : input.bun < 10 ? 3 : input.bun < 25 ? 4 : 6
+    var bunScore = input.bun == null ? null : (input.bun < 6.5 ? 0 : input.bun < 8 ? 2 : input.bun < 10 ? 3 : input.bun < 25 ? 4 : 6)
     var female = input.sex === 'female'
-    var hbScore
-    if (female) hbScore = input.hb >= 120 ? 0 : input.hb >= 100 ? 1 : input.hb >= 80 ? 3 : 6
-    else hbScore = input.hb >= 130 ? 0 : input.hb >= 120 ? 1 : input.hb >= 100 ? 3 : input.hb >= 80 ? 6 : 6
-    var sbp = input.sbp >= 110 ? 0 : input.sbp >= 100 ? 1 : input.sbp >= 90 ? 2 : 3
-    var hr = input.hr >= 100 ? 1 : 0
-    return { total: bun + hbScore + sbp + hr + (input.melena ? 1 : 0) + (input.syncope ? 2 : 0) + (input.liver ? 2 : 0) + (input.cardiac ? 2 : 0), missing: [] }
+    var hbScore = null
+    if (input.hb != null) {
+      if (female) hbScore = input.hb >= 120 ? 0 : input.hb >= 100 ? 1 : input.hb >= 80 ? 3 : 6
+      else hbScore = input.hb >= 130 ? 0 : input.hb >= 120 ? 1 : input.hb >= 100 ? 3 : 6
+    }
+    var sbpScore = input.sbp == null ? null : (input.sbp >= 110 ? 0 : input.sbp >= 100 ? 1 : input.sbp >= 90 ? 2 : 3)
+    var hrScore = input.hr == null ? null : (input.hr >= 100 ? 1 : 0)
+    var melenaScore = input.melena == null ? null : (input.melena ? 1 : 0)
+    var syncopeScore = input.syncope == null ? null : (input.syncope ? 2 : 0)
+    var liverScore = input.liver == null ? null : (input.liver ? 2 : 0)
+    var cardiacScore = input.cardiac == null ? null : (input.cardiac ? 2 : 0)
+    var parts = {
+      bun: bunScore, hb: hbScore, sbp: sbpScore, hr: hrScore,
+      melena: melenaScore, syncope: syncopeScore, liver: liverScore, cardiac: cardiacScore,
+    }
+    var filledCount = 8 - missing.length
+    if (missing.length) return { total: null, missing: missing, filledCount: filledCount, parts: parts }
+    return {
+      total: bunScore + hbScore + sbpScore + hrScore + melenaScore + syncopeScore + liverScore + cardiacScore,
+      missing: [],
+      filledCount: 8,
+      parts: parts,
+    }
   }
   function aimsInputs() {
     var alb = latestLab(/白蛋白|ALB/i)
@@ -697,19 +719,24 @@
       ? pl.hospitalCapabilities.map(function (c) { return '<span class="badge teal">' + esc(c) + '</span>' }).join('')
       : '<span class="badge amber">尚未核对急诊救治能力</span>'
 
+    var giDash = gbsInputs(), gsDash = gbsScore(giDash)
+    var gbsTag = gsDash.total != null
+      ? ('<span class="badge coral">GBS 算术对照 ' + gsDash.total + ' 分（8/8 项）</span>')
+      : ('<span class="badge amber">GBS 待补 ' + gsDash.missing.length + ' 项（已填 ' + gsDash.filledCount + '/8）</span>')
+
     return pageHead('看板', '急症五步闭环：预防 → 识别 → 提前备院与医生接手 → 就诊处置 → 恢复期监控。',
       '<button class="btn-danger" type="button" data-action="er-handoff-modal">🚑 急诊医生接手卡</button><button class="btn-primary" type="button" data-goto="monitor/today">记录一次</button><button class="btn-ghost" type="button" data-goto="emergency/handoff">带摘要就诊</button>')
       + '<div class="emergency-strip"><div><strong>出现呕血、咖啡渣样呕吐、黑便/血便，或头晕到站不稳</strong><span>不要等待填写记录，先拨打 120 或去已备好的定点急诊；本页不判断出血量，也不能排除危险。</span></div>'
       + '<div class="row"><a class="btn-danger" href="tel:120" aria-label="拨打 120">拨打 120</a><button class="btn-ghost" type="button" data-goto="emergency/scene">现场怎么做</button></div></div>'
       + '<div class="five-step-grid">' + fiveSteps + '</div>'
-      + '<section class="prestage-card"><div class="card-head"><div><h3>🏥 提前备院与急诊医生接手预案（平时填好 · 发作即用）</h3><p>避免突发时送错无急诊内镜/血库能力的医院，让急诊值班医生 30 秒看清关键背景与禁忌。</p></div>'
-      + '<div class="row"><button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">打开 30 秒接手卡</button><button class="btn-ghost btn-sm" type="button" data-goto="emergency/plan">修改备院预案</button></div></div>'
+      + '<section class="prestage-card"><div class="card-head"><div><h3>🏥 提前备院与急诊医生接手预案（平时填好 · 发作即用）</h3><p>避免突发时送错无急诊内镜/血库能力的医院，让急诊值班医生 30 秒看清关键背景、GBS 要素与禁忌。</p></div>'
+      + '<div class="row"><button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">打开 30 秒接手卡</button><button class="btn-ghost btn-sm" type="button" data-goto="metrics/score">GBS 评分对照</button><button class="btn-ghost btn-sm" type="button" data-goto="emergency/plan">修改备院预案</button></div></div>'
       + '<div class="prestage-grid">'
       + '<div class="prestage-item"><span>定点接手医院</span><b>' + esc(pl.hospital || '未填（请先在送医预案填好）') + '</b></div>'
       + '<div class="prestage-item"><span>主诊团队 / 联系人</span><b>' + esc(pl.primaryTeam || pl.contact || '未填') + '</b></div>'
       + '<div class="prestage-item"><span>血型与过敏史</span><b>' + esc((pl.bloodType || '血型未填') + ' · ' + (pl.allergy || '过敏史未填')) + '</b></div>'
       + '<div class="prestage-item"><span>抗栓/NSAIDs 最后服药</span><b>' + esc(pl.lastAntithromboticTime || meds) + '</b></div>'
-      + '</div><div class="tags" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">' + capTags + '</div></section>'
+      + '</div><div class="tags" style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">' + gbsTag + capTags + '</div></section>'
       + '<section class="hero"><div class="hero-copy"><span class="eyebrow">' + esc(p.isDemo ? '合成示例 · 全程演示' : '我的档案') + '</span><h1>' + esc((p.name || '').replace(/\s*·.*$/, '') || '你好') + '，今天先看这三件事</h1>'
       + '<p>' + esc(summary) + '</p>'
       + '<div class="hero-actions"><button class="btn-primary" type="button" data-goto="monitor/today">记一次今天的情况</button><button class="btn-ghost" type="button" data-goto="aftercare/questions">整理要问医生的问题</button><button class="btn-ghost" type="button" data-action="export-summary">导出交接摘要</button></div></div>'
@@ -1031,14 +1058,19 @@
       if (ai.mental == null) aimsMissing.push('意识状态')
       if (ai.sbp == null) aimsMissing.push('收缩压')
       if (ai.age == null) aimsMissing.push('年龄')
-      body = '<div class="alert info">评分是医生在急诊/内镜前后使用的工具。本台只按你已经记录下来的字段做**算术对照**，不输出风险结论，也不替代医生判断；字段不全时宁可显示待补，不按 0 计。</div>'
+      body = '<div class="alert info row between"><span>评分是医生在急诊/内镜前后使用的工具。本台只按你已经记录下来的字段做<strong>算术对照</strong>，不输出风险结论，也不替代医生判断；字段不全时宁可显示待补，不按 0 计。</span>'
+        + '<button class="btn-danger btn-sm" type="button" data-action="er-handoff-modal">带入 30 秒接手卡</button></div>'
         + '<div class="grid three" style="margin-top:14px">'
-        + scoreCard('Glasgow-Blatchford（GBS）', '急诊常用：帮助判断是否需要进一步干预（医生工具）', [
-          ['尿素氮', gi.bun == null ? null : gi.bun + ' mmol/L'], ['血红蛋白', gi.hb == null ? null : gi.hb + ' g/L'],
-          ['收缩压', gi.sbp == null ? null : gi.sbp + ' mmHg'], ['脉搏', gi.hr == null ? null : gi.hr + ' 次/分'],
-          ['黑便', gi.melena == null ? null : (gi.melena ? '有记录' : '无记录')], ['晕厥', gi.syncope == null ? null : (gi.syncope ? '有记录' : '无记录')],
-          ['肝病', gi.liver == null ? null : (gi.liver ? '有' : '无')], ['心衰', gi.cardiac == null ? null : (gi.cardiac ? '有' : '无')],
-        ], gs.total, gs.missing, '按最近一次出血记录（' + fmtDate(gi.date) + '）的字段对照；阈值与用途见来源。')
+        + scoreCard('Glasgow-Blatchford（GBS）', '急诊内镜前常用：按已记录字段逐项算术对照（医生工具）', [
+          ['尿素氮', gi.bun == null ? null : gi.bun + ' mmol/L (+' + gs.parts.bun + ')'],
+          ['血红蛋白', gi.hb == null ? null : gi.hb + ' g/L (+' + gs.parts.hb + ')'],
+          ['收缩压', gi.sbp == null ? null : gi.sbp + ' mmHg (+' + gs.parts.sbp + ')'],
+          ['脉搏', gi.hr == null ? null : gi.hr + ' 次/分 (+' + gs.parts.hr + ')'],
+          ['黑便', gi.melena == null ? null : (gi.melena ? '有记录 (+1)' : '无记录 (+0)')],
+          ['晕厥', gi.syncope == null ? null : (gi.syncope ? '有记录 (+2)' : '无记录 (+0)')],
+          ['肝病', gi.liver == null ? null : (gi.liver ? '有 (+2)' : '无 (+0)')],
+          ['心衰', gi.cardiac == null ? null : (gi.cardiac ? '有 (+2)' : '无 (+0)')],
+        ], gs.total, gs.missing, '按最近一次出血记录（' + fmtDate(gi.date) + '）与化验的字段对照；阈值与用途见来源。')
         + scoreCard('AIMS65', '急诊常用：识别高风险患者（医生工具）', [
           ['白蛋白 < 30 g/L', ai.albumin == null ? null : ai.albumin + ' g/L'], ['INR > 1.5', ai.inr == null ? null : ai.inr],
           ['意识状态改变', null], ['收缩压 < 90 mmHg', ai.sbp == null ? null : ai.sbp + ' mmHg'], ['年龄 > 65 岁', ai.age == null ? null : ai.age + ' 岁'],

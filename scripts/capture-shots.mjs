@@ -81,6 +81,12 @@ async function main() {
     })
     await new Promise((r) => setTimeout(r, 300))
     await page.screenshot({ path: join(OUT_DIR, '04-onemap-swimlanes.png') })
+
+    await page.goto(base + '#metrics/score', { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('.score-card', { timeout: 8000 })
+    await page.evaluate(() => window.GIWorkbench.switchProfile('b'))
+    await new Promise((r) => setTimeout(r, 400))
+    await page.screenshot({ path: join(OUT_DIR, '05-gbs-score-model.png') })
   } finally {
     await browser.close()
     server.close()
